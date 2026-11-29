@@ -65,6 +65,12 @@ enum class RemoteInputMode {
   TOUCHPAD,
 }
 
+enum class KeyboardInputMode {
+  AUTO,
+  IME_SYNC,
+  DIRECT_KEYS,
+}
+
 sealed class ConnectionStatus {
   data object Disconnected : ConnectionStatus()
   data class Connecting(
@@ -186,6 +192,8 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   private var dismissedAutoSyncIds: Set<String> = emptySet()
   private var pairedCredentialHosts: Set<String> = emptySet()
   private val reconnectMutex = Mutex()
+  private val keyboardInputMutex = Mutex()
+  @Volatile private var syncedDirectKeyText: String = ""
   private val safeCoroutineHandler =
     CoroutineExceptionHandler { _, throwable ->
       if (throwable is VirtualMachineError) throw throwable
@@ -238,10 +246,16 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
   private fun observeTvImeState() {
     var previousImeRequested = false
+    var previousFieldCounter = -1
     viewModelScope.launch(safeCoroutineHandler) {
       remoteClient.imeState.collect { ime ->
         val becameRequested = !previousImeRequested && ime.isImeRequested
+        val fieldChanged = previousFieldCounter != -1 && previousFieldCounter != ime.fieldCounter
         previousImeRequested = ime.isImeRequested
+        previousFieldCounter = ime.fieldCounter
+        if ((becameRequested || fieldChanged) && !keyboardInputMutex.isLocked) {
+          syncedDirectKeyText = ime.currentText
+        }
         _uiState.update { state ->
           val shouldAutoOpenKeyboard =
             becameRequested &&
@@ -1261,6 +1275,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     autoReconnectJob = null
     pendingTarget = null
     lastActiveTarget = null
+    syncedDirectKeyText = ""
     cancelPairingInternal()
     remoteClient.disconnect()
     _uiState.update {
@@ -1291,7 +1306,11 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
   fun openKeyboardSheet(show: Boolean) {
     feedbackManager.trigger(FeedbackCue.NAV_TICK, _uiState.value.settings)
-    if (!show) {
+    if (show) {
+      val currentIme = _uiState.value.tvImeState
+      syncedDirectKeyText = if (currentIme.isImeRequested) currentIme.currentText else ""
+    } else {
+      syncedDirectKeyText = ""
       remoteClient.clearImeRequested()
     }
     _uiState.update { it.copy(showKeyboardSheet = show) }
@@ -1299,6 +1318,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
   fun openSearchWithKeyboard() {
     feedbackManager.trigger(FeedbackCue.CONFIRM_CHIME, _uiState.value.settings)
+    syncedDirectKeyText = ""
     _uiState.update { it.copy(showOttAppsSheet = false, showKeyboardSheet = true) }
     viewModelScope.launch(safeCoroutineHandler) {
       sendWithAutoRecovery(userInitiated = true) {
@@ -1307,47 +1327,147 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
+  private fun shouldUseImeBatchEdit(
+    imeState: TvImeState,
+    mode: KeyboardInputMode,
+    text: String = "",
+  ): Boolean {
+    return when (mode) {
+      KeyboardInputMode.IME_SYNC -> imeState.isImeRequested
+      KeyboardInputMode.DIRECT_KEYS -> false
+      KeyboardInputMode.AUTO -> {
+        if (!imeState.isImeRequested) return false
+        if (RemoteControlClient.containsNonKeystrokeChars(text)) return true
+        if (RemoteControlClient.isKeystrokePreferredApp(imeState.appPackage)) return false
+        imeState.imeCounter > 0 || imeState.fieldCounter > 0
+      }
+    }
+  }
+
   fun sendKeyboardImeText(newText: String, previousText: String) {
+    sendKeyboardLiveText(
+      newText = newText,
+      previousText = previousText,
+      mode = KeyboardInputMode.AUTO,
+    )
+  }
+
+  fun sendKeyboardLiveText(
+    newText: String,
+    previousText: String,
+    mode: KeyboardInputMode = KeyboardInputMode.AUTO,
+  ) {
     viewModelScope.launch(safeCoroutineHandler) {
-      if (_uiState.value.tvImeState.isImeRequested) {
+      keyboardInputMutex.withLock {
         sendWithAutoRecovery(userInitiated = true) {
-          remoteClient.sendImeText(newText = newText, previousLength = previousText.length)
+          val imeState = _uiState.value.tvImeState
+          if (shouldUseImeBatchEdit(imeState, mode, newText)) {
+            val prevLen =
+              if (imeState.currentText.isNotEmpty() || previousText.isEmpty()) {
+                imeState.currentText.length
+              } else {
+                previousText.length
+              }
+            val ok = remoteClient.sendImeText(newText = newText, previousLength = prevLen)
+            if (ok) {
+              syncedDirectKeyText = newText
+            }
+            ok
+          } else {
+            val ok = remoteClient.sendKeyEditDiff(oldText = syncedDirectKeyText, newText = newText)
+            if (ok) {
+              syncedDirectKeyText = newText
+            }
+            ok
+          }
         }
       }
     }
   }
 
   fun submitKeyboardSearch(text: String, useDirectKeys: Boolean) {
+    submitKeyboardSearch(
+      text = text,
+      mode = if (useDirectKeys) KeyboardInputMode.DIRECT_KEYS else KeyboardInputMode.AUTO,
+    )
+  }
+
+  fun submitKeyboardSearch(text: String, mode: KeyboardInputMode = KeyboardInputMode.AUTO) {
     val clean = text.trim()
     feedbackManager.trigger(FeedbackCue.CONFIRM_CHIME, _uiState.value.settings)
     viewModelScope.launch(safeCoroutineHandler) {
-      val sent =
-        sendWithAutoRecovery(userInitiated = true) {
-          val imeState = _uiState.value.tvImeState
-          val textOk =
-            if (clean.isEmpty()) {
-              true
-            } else if (useDirectKeys || !imeState.isImeRequested) {
-              remoteClient.sendTextAsKeyEvents(clean)
+      keyboardInputMutex.withLock {
+        val sent =
+          sendWithAutoRecovery(userInitiated = true) {
+            val imeState = _uiState.value.tvImeState
+            val useIme = shouldUseImeBatchEdit(imeState, mode, clean)
+            val textOk =
+              if (clean.isEmpty()) {
+                true
+              } else if (!useIme) {
+                if (syncedDirectKeyText != clean) {
+                  val diffOk = remoteClient.sendKeyEditDiff(syncedDirectKeyText, clean)
+                  if (diffOk) {
+                    syncedDirectKeyText = clean
+                  }
+                  diffOk
+                } else {
+                  true
+                }
+              } else {
+                if (imeState.currentText != clean) {
+                  val imeOk =
+                    remoteClient.sendImeText(
+                      newText = clean,
+                      previousLength = imeState.currentText.length,
+                    )
+                  if (imeOk) {
+                    syncedDirectKeyText = clean
+                  }
+                  imeOk
+                } else {
+                  true
+                }
+              }
+            if (textOk) {
+              delay(35L)
+              remoteClient.sendKey(RemoteKeyCode.KEYCODE_ENTER, RemoteDirection.SHORT)
             } else {
-              remoteClient.sendImeText(newText = clean, previousLength = imeState.currentText.length)
+              false
             }
-          if (textOk) {
-            remoteClient.sendKey(RemoteKeyCode.KEYCODE_ENTER, RemoteDirection.SHORT)
-          } else {
-            false
           }
-        }
-      if (!sent && _uiState.value.connectionStatus !is ConnectionStatus.Connected && !isReconnectingSilently()) {
-        _uiState.update {
-          it.copy(statusBannerMessage = "Not connected to a TV. Connect or pair a device first.")
+        if (!sent && _uiState.value.connectionStatus !is ConnectionStatus.Connected && !isReconnectingSilently()) {
+          _uiState.update {
+            it.copy(statusBannerMessage = "Not connected to a TV. Connect or pair a device first.")
+          }
         }
       }
     }
   }
 
   fun sendKeyboardKey(keyCode: RemoteKeyCode, cue: FeedbackCue = FeedbackCue.NAV_TICK) {
-    sendKey(keyCode, cue)
+    feedbackManager.trigger(cue, _uiState.value.settings)
+    viewModelScope.launch(safeCoroutineHandler) {
+      keyboardInputMutex.withLock {
+        val sent =
+          sendWithAutoRecovery(userInitiated = true) {
+            remoteClient.sendKey(keyCode, RemoteDirection.SHORT)
+          }
+        if (sent) {
+          when (keyCode) {
+            RemoteKeyCode.KEYCODE_SPACE -> syncedDirectKeyText += " "
+            RemoteKeyCode.KEYCODE_DEL -> if (syncedDirectKeyText.isNotEmpty()) {
+              syncedDirectKeyText = syncedDirectKeyText.dropLast(1)
+            }
+            else -> Unit
+          }
+        } else if (_uiState.value.connectionStatus !is ConnectionStatus.Connected && !isReconnectingSilently()) {
+          _uiState.update {
+            it.copy(statusBannerMessage = "Not connected to a TV. Connect or pair a device first.")
+          }
+        }
+      }
+    }
   }
 
   // --- Voice Input & Commands ---
@@ -1520,12 +1640,13 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
           }
           val imeState = _uiState.value.tvImeState
           val textOk =
-            if (imeState.isImeRequested) {
+            if (shouldUseImeBatchEdit(imeState, KeyboardInputMode.AUTO, cleanQuery)) {
               remoteClient.sendImeText(newText = cleanQuery, previousLength = imeState.currentText.length)
             } else {
               remoteClient.sendTextAsKeyEvents(cleanQuery)
             }
           if (textOk) {
+            delay(35L)
             remoteClient.sendKey(RemoteKeyCode.KEYCODE_ENTER, RemoteDirection.SHORT)
           } else {
             false

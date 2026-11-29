@@ -3,6 +3,7 @@ package com.example.remote.ui
 import android.content.Context
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.proto.remote.RemoteKeyCode
 import com.example.remote.feedback.FeedbackCue
+import com.example.remote.protocol.RemoteControlClient
 import com.example.remote.protocol.TvImeState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -73,8 +75,8 @@ import com.example.remote.protocol.TvImeState
 fun KeyboardSearchSheet(
   imeState: TvImeState,
   onDismiss: () -> Unit,
-  onLiveImeChange: (newText: String, previousText: String) -> Unit,
-  onSubmitSearch: (text: String, useDirectKeys: Boolean) -> Unit,
+  onLiveTextChange: (newText: String, previousText: String, mode: KeyboardInputMode) -> Unit,
+  onSubmitSearch: (text: String, mode: KeyboardInputMode) -> Unit,
   onSendKey: (RemoteKeyCode, FeedbackCue) -> Unit,
   onKeyHoldStart: (RemoteKeyCode, FeedbackCue) -> Unit = { _, _ -> },
   onKeyHoldEnd: (RemoteKeyCode) -> Unit = {},
@@ -85,8 +87,9 @@ fun KeyboardSearchSheet(
   val keyboardController = LocalSoftwareKeyboardController.current
   val context = LocalContext.current
   val view = LocalView.current
-  var useDirectKeys by remember { mutableStateOf(false) }
-  var query by remember { mutableStateOf(imeState.currentText) }
+  var inputMode by remember { mutableStateOf(KeyboardInputMode.AUTO) }
+  var query by remember { mutableStateOf(if (imeState.isImeRequested) imeState.currentText else "") }
+  var lastSyncedFieldCounter by remember { mutableStateOf(imeState.fieldCounter) }
 
   val showSoftKeyboardNow: () -> Unit = {
     runCatching {
@@ -102,9 +105,12 @@ fun KeyboardSearchSheet(
     }
   }
 
-  LaunchedEffect(imeState.currentText) {
-    if (!useDirectKeys && imeState.currentText != query) {
-      query = imeState.currentText
+  LaunchedEffect(imeState.fieldCounter, imeState.isImeRequested) {
+    if (inputMode != KeyboardInputMode.DIRECT_KEYS && imeState.isImeRequested) {
+      if (lastSyncedFieldCounter != imeState.fieldCounter || (query.isEmpty() && imeState.currentText.isNotEmpty())) {
+        lastSyncedFieldCounter = imeState.fieldCounter
+        query = imeState.currentText
+      }
     }
   }
 
@@ -151,11 +157,27 @@ fun KeyboardSearchSheet(
               text = "TV Keyboard & Search",
               style = MaterialTheme.typography.headlineSmall,
             )
-            val contextText =
+            val appContextLabel =
               listOf(imeState.appLabel, imeState.fieldLabel)
                 .filter { it.isNotBlank() }
                 .joinToString(" • ")
-                .ifBlank { "Type directly into focused TV search boxes" }
+            val isDirectActive =
+              inputMode == KeyboardInputMode.DIRECT_KEYS ||
+                (inputMode == KeyboardInputMode.AUTO &&
+                  (!imeState.isImeRequested ||
+                    RemoteControlClient.isKeystrokePreferredApp(imeState.appPackage) ||
+                    (imeState.imeCounter == 0 && imeState.fieldCounter == 0)))
+            val contextText =
+              when {
+                inputMode == KeyboardInputMode.DIRECT_KEYS ->
+                  "${appContextLabel.ifBlank { "All OTT Apps & Websites" }} • Direct Keys"
+                appContextLabel.isNotBlank() && isDirectActive ->
+                  "$appContextLabel • Live Keystrokes"
+                appContextLabel.isNotBlank() ->
+                  "$appContextLabel • IME Sync"
+                else ->
+                  "Works across Netflix, Prime, YouTube & TV Browsers"
+              }
             Text(
               text = contextText,
               style = MaterialTheme.typography.bodyMedium,
@@ -174,32 +196,43 @@ fun KeyboardSearchSheet(
         }
       }
 
-      // Input Mode Selector: Live IME Sync vs Direct Keystrokes
+      // Input Mode Selector: Auto (All Apps & Websites), Direct Keystrokes, or TV IME Sync
       Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         FilterChip(
-          selected = !useDirectKeys,
-          onClick = { useDirectKeys = false },
-          label = { Text("TV IME Sync") },
+          selected = inputMode == KeyboardInputMode.AUTO,
+          onClick = { inputMode = KeyboardInputMode.AUTO },
+          label = { Text("Auto (All Apps)", maxLines = 1, softWrap = false) },
           colors =
             FilterChipDefaults.filterChipColors(
               selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
               selectedLabelColor = MaterialTheme.colorScheme.primary,
             ),
-          modifier = Modifier.testTag("keyboard_mode_ime"),
+          modifier = Modifier.testTag("keyboard_mode_auto"),
         )
         FilterChip(
-          selected = useDirectKeys,
-          onClick = { useDirectKeys = true },
-          label = { Text("Direct Keystrokes") },
+          selected = inputMode == KeyboardInputMode.DIRECT_KEYS,
+          onClick = { inputMode = KeyboardInputMode.DIRECT_KEYS },
+          label = { Text("Direct Keys", maxLines = 1, softWrap = false) },
           colors =
             FilterChipDefaults.filterChipColors(
               selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
               selectedLabelColor = MaterialTheme.colorScheme.primary,
             ),
           modifier = Modifier.testTag("keyboard_mode_direct"),
+        )
+        FilterChip(
+          selected = inputMode == KeyboardInputMode.IME_SYNC,
+          onClick = { inputMode = KeyboardInputMode.IME_SYNC },
+          label = { Text("TV IME Sync", maxLines = 1, softWrap = false) },
+          colors =
+            FilterChipDefaults.filterChipColors(
+              selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+              selectedLabelColor = MaterialTheme.colorScheme.primary,
+            ),
+          modifier = Modifier.testTag("keyboard_mode_ime"),
         )
       }
 
@@ -209,13 +242,11 @@ fun KeyboardSearchSheet(
           runCatching {
             val prev = query
             query = updated
-            if (!useDirectKeys) {
-              onLiveImeChange(updated, prev)
-            }
+            onLiveTextChange(updated, prev, inputMode)
           }
         },
         label = { Text("Search or Type on TV") },
-        placeholder = { Text("Movies, shows, YouTube videos...") },
+        placeholder = { Text("Movies, web series, URLs, search...") },
         singleLine = true,
         trailingIcon = {
           if (query.isNotEmpty()) {
@@ -224,9 +255,7 @@ fun KeyboardSearchSheet(
                 runCatching {
                   val prev = query
                   query = ""
-                  if (!useDirectKeys) {
-                    onLiveImeChange("", prev)
-                  }
+                  onLiveTextChange("", prev, inputMode)
                 }
               },
               modifier = Modifier.testTag("keyboard_clear_button"),
@@ -245,7 +274,7 @@ fun KeyboardSearchSheet(
           ),
         keyboardActions =
           KeyboardActions(
-            onSearch = { runCatching { onSubmitSearch(query, useDirectKeys) } },
+            onSearch = { runCatching { onSubmitSearch(query, inputMode) } },
           ),
         colors =
           OutlinedTextFieldDefaults.colors(
@@ -284,7 +313,7 @@ fun KeyboardSearchSheet(
         }
 
         Button(
-          onClick = { runCatching { onSubmitSearch(query, useDirectKeys) } },
+          onClick = { runCatching { onSubmitSearch(query, inputMode) } },
           contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
           colors =
             ButtonDefaults.buttonColors(
@@ -300,7 +329,7 @@ fun KeyboardSearchSheet(
           )
           Spacer(Modifier.width(6.dp))
           Text(
-            text = if (useDirectKeys) "Type & Go" else "Search",
+            text = if (inputMode == KeyboardInputMode.DIRECT_KEYS) "Go / Enter" else "Search",
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             softWrap = false,
@@ -322,7 +351,17 @@ fun KeyboardSearchSheet(
         KeyboardQuickActionChip(
           icon = Icons.Rounded.SpaceBar,
           label = "Space",
-          onClick = { runCatching { onSendKey(RemoteKeyCode.KEYCODE_SPACE, FeedbackCue.NAV_TICK) } },
+          onClick = {
+            runCatching {
+              if (query.isNotEmpty()) {
+                val prev = query
+                query = "$query "
+                onLiveTextChange(query, prev, inputMode)
+              } else {
+                onSendKey(RemoteKeyCode.KEYCODE_SPACE, FeedbackCue.NAV_TICK)
+              }
+            }
+          },
           modifier = Modifier.weight(1f).testTag("keyboard_space_btn"),
         )
         KeyboardQuickActionChip(
@@ -332,24 +371,22 @@ fun KeyboardSearchSheet(
             if (query.isNotEmpty()) {
               val prev = query
               query = query.dropLast(1)
-              if (!useDirectKeys) {
-                onLiveImeChange(query, prev)
-                return@KeyboardQuickActionChip
-              }
+              onLiveTextChange(query, prev, inputMode)
+            } else {
+              onSendKey(RemoteKeyCode.KEYCODE_DEL, FeedbackCue.BACK_HOME)
             }
-            onSendKey(RemoteKeyCode.KEYCODE_DEL, FeedbackCue.BACK_HOME)
           },
           onHoldStart = {
-            if (!useDirectKeys && query.isNotEmpty()) {
+            if (query.isNotEmpty()) {
               val prev = query
               query = ""
-              onLiveImeChange("", prev)
+              onLiveTextChange("", prev, inputMode)
             } else {
               onKeyHoldStart(RemoteKeyCode.KEYCODE_DEL, FeedbackCue.BACK_HOME)
             }
           },
           onHoldEnd = {
-            if (useDirectKeys || query.isEmpty()) {
+            if (query.isEmpty()) {
               onKeyHoldEnd(RemoteKeyCode.KEYCODE_DEL)
             }
           },

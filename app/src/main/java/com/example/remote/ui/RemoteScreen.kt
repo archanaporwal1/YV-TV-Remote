@@ -599,11 +599,11 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
     KeyboardSearchSheet(
       imeState = uiState.tvImeState,
       onDismiss = { viewModel.openKeyboardSheet(false) },
-      onLiveImeChange = { newText, prevText ->
-        viewModel.sendKeyboardImeText(newText, prevText)
+      onLiveTextChange = { newText, prevText, inputMode ->
+        viewModel.sendKeyboardLiveText(newText, prevText, inputMode)
       },
-      onSubmitSearch = { text, useDirectKeys ->
-        viewModel.submitKeyboardSearch(text, useDirectKeys)
+      onSubmitSearch = { text, inputMode ->
+        viewModel.submitKeyboardSearch(text, inputMode)
       },
       onSendKey = { keyCode, cue -> viewModel.sendKeyboardKey(keyCode, cue) },
       onKeyHoldStart = { keyCode, cue -> viewModel.onKeyHoldStart(keyCode, cue) },

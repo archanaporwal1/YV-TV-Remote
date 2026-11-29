@@ -399,14 +399,25 @@ class RemoteControlClient(
                 (fieldLabelText.contains("search", ignoreCase = true) ||
                   fieldLabelText.contains("find", ignoreCase = true))
             _imeState.update { current ->
+              val switchedApp =
+                appPkg.isNotEmpty() &&
+                  current.appPackage.isNotEmpty() &&
+                  !appPkg.equals(current.appPackage, ignoreCase = true)
+              val hasZeroCounters = status.counterField == 0 && imeInject.appInfo.counter == 0
+              val nextImeRequested =
+                when {
+                  isSearchFieldFocused -> true
+                  switchedApp || hasZeroCounters -> false
+                  else -> current.isImeRequested
+                }
               current.copy(
                 imeCounter = imeInject.appInfo.counter,
                 fieldCounter = status.counterField,
                 currentText = status.value,
-                fieldLabel = fieldLabelText.ifBlank { current.fieldLabel },
+                fieldLabel = if (switchedApp) fieldLabelText else fieldLabelText.ifBlank { current.fieldLabel },
                 appLabel = appLbl.ifBlank { current.appLabel },
                 appPackage = appPkg.ifBlank { current.appPackage },
-                isImeRequested = if (isSearchFieldFocused) true else current.isImeRequested,
+                isImeRequested = nextImeRequested,
               )
             }
             if (appPkg.isNotEmpty()) {
@@ -601,13 +612,38 @@ class RemoteControlClient(
     return sent
   }
 
+  private suspend fun sendCharKey(ch: Char): Boolean {
+    val spec = charToKeyStrokeSpec(ch) ?: return true
+    if (!spec.needsShift) {
+      return sendKey(spec.keyCode, RemoteDirection.SHORT)
+    }
+    if (!sendKey(RemoteKeyCode.KEYCODE_SHIFT_LEFT, RemoteDirection.START_LONG)) return false
+    val sentChar = sendKey(spec.keyCode, RemoteDirection.SHORT)
+    val releasedShift = sendKey(RemoteKeyCode.KEYCODE_SHIFT_LEFT, RemoteDirection.END_LONG)
+    return sentChar && releasedShift
+  }
+
   suspend fun sendTextAsKeyEvents(text: String): Boolean {
     if (text.isEmpty()) return true
     for (ch in text) {
-      val code = charToRemoteKeyCode(ch) ?: continue
-      val sent = sendKey(code, RemoteDirection.SHORT)
-      if (!sent) return false
-      delay(18L)
+      if (!sendCharKey(ch)) return false
+      delay(14L)
+    }
+    return true
+  }
+
+  suspend fun sendKeyEditDiff(oldText: String, newText: String): Boolean {
+    if (oldText == newText) return true
+    val prefixLen = commonPrefixLength(oldText, newText)
+    val deleteCount = (oldText.length - prefixLen).coerceAtLeast(0)
+    val insertText = newText.substring(prefixLen)
+
+    repeat(deleteCount) {
+      if (!sendKey(RemoteKeyCode.KEYCODE_DEL, RemoteDirection.SHORT)) return false
+      delay(12L)
+    }
+    if (insertText.isNotEmpty()) {
+      if (!sendTextAsKeyEvents(insertText)) return false
     }
     return true
   }
@@ -854,6 +890,84 @@ class RemoteControlClient(
       return error is SSLHandshakeException || chainMessages.contains("HANDSHAKE")
     }
 
+    data class KeyStrokeSpec(
+      val keyCode: RemoteKeyCode,
+      val needsShift: Boolean = false,
+    )
+
+    fun commonPrefixLength(a: String, b: String): Int {
+      val minLen = minOf(a.length, b.length)
+      var i = 0
+      while (i < minLen && a[i] == b[i]) {
+        i++
+      }
+      return i
+    }
+
+    fun containsNonKeystrokeChars(text: String): Boolean =
+      text.any { !it.isISOControl() && charToKeyStrokeSpec(it) == null }
+
+    fun isKeystrokePreferredApp(packageName: String): Boolean {
+      val pkg = packageName.trim().lowercase()
+      if (pkg.isEmpty()) return false
+      return pkg.contains("netflix") ||
+        pkg.contains("amazon") ||
+        pkg.contains("avod") ||
+        pkg.contains("hotstar") ||
+        pkg.contains("disney") ||
+        pkg.contains("jio") ||
+        pkg.contains("sonyliv") ||
+        pkg.contains("zee5") ||
+        pkg.contains("spotify") ||
+        pkg.contains("apple") ||
+        pkg.contains("hulu") ||
+        pkg.contains("hbomax") ||
+        pkg.contains("wbd") ||
+        pkg.contains("peacock") ||
+        pkg.contains("paramount") ||
+        pkg.contains("crunchyroll") ||
+        pkg.contains("mxplayer") ||
+        pkg.contains("plex") ||
+        pkg.contains("kodi") ||
+        pkg.contains("vlc") ||
+        pkg.contains("browser") ||
+        pkg.contains("chrome") ||
+        pkg.contains("webview") ||
+        pkg.contains("tvbro") ||
+        pkg.contains("browsehere") ||
+        pkg.contains("puffin") ||
+        pkg.contains("firefox") ||
+        pkg.contains("opera") ||
+        pkg.contains("silk") ||
+        pkg.contains("downloader")
+    }
+
+    fun charToKeyStrokeSpec(ch: Char): KeyStrokeSpec? {
+      return when (ch) {
+        in 'A'..'Z' -> charToRemoteKeyCode(ch)?.let { KeyStrokeSpec(it, needsShift = true) }
+        ':' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_SEMICOLON, needsShift = true)
+        '?' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_SLASH, needsShift = true)
+        '!' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_1, needsShift = true)
+        '$' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_4, needsShift = true)
+        '%' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_5, needsShift = true)
+        '^' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_6, needsShift = true)
+        '&' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_7, needsShift = true)
+        '(' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_9, needsShift = true)
+        ')' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_0, needsShift = true)
+        '_' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_MINUS, needsShift = true)
+        '"', '“', '”' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_APOSTROPHE, needsShift = true)
+        '’', '‘' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_APOSTROPHE, needsShift = false)
+        '–', '—' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_MINUS, needsShift = false)
+        '<' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_COMMA, needsShift = true)
+        '>' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_PERIOD, needsShift = true)
+        '{' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_LEFT_BRACKET, needsShift = true)
+        '}' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_RIGHT_BRACKET, needsShift = true)
+        '|' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_BACKSLASH, needsShift = true)
+        '~' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_GRAVE, needsShift = true)
+        else -> charToRemoteKeyCode(ch)?.let { KeyStrokeSpec(it, needsShift = false) }
+      }
+    }
+
     fun charToRemoteKeyCode(ch: Char): RemoteKeyCode? {
       return when (ch.lowercaseChar()) {
         'a' -> RemoteKeyCode.KEYCODE_A
@@ -900,6 +1014,15 @@ class RemoteControlClient(
         '\'' -> RemoteKeyCode.KEYCODE_APOSTROPHE
         '/' -> RemoteKeyCode.KEYCODE_SLASH
         '@' -> RemoteKeyCode.KEYCODE_AT
+        ';' -> RemoteKeyCode.KEYCODE_SEMICOLON
+        '[' -> RemoteKeyCode.KEYCODE_LEFT_BRACKET
+        ']' -> RemoteKeyCode.KEYCODE_RIGHT_BRACKET
+        '\\' -> RemoteKeyCode.KEYCODE_BACKSLASH
+        '`' -> RemoteKeyCode.KEYCODE_GRAVE
+        '+' -> RemoteKeyCode.KEYCODE_PLUS
+        '*' -> RemoteKeyCode.KEYCODE_STAR
+        '#' -> RemoteKeyCode.KEYCODE_POUND
+        '\t' -> RemoteKeyCode.KEYCODE_TAB
         '\n' -> RemoteKeyCode.KEYCODE_ENTER
         else -> null
       }

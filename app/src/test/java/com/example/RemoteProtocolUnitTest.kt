@@ -269,4 +269,38 @@ class RemoteProtocolUnitTest {
     org.junit.Assert.assertFalse(isLan("8.8.8.8"))
     org.junit.Assert.assertFalse(isLan("172.32.0.1"))
   }
+
+  @Test
+  fun universalOttAndBrowserKeystrokeSpecsCoverUppercaseUrlsAndDiffs() {
+    val clientCompanion = com.example.remote.protocol.RemoteControlClient
+    val capSpec = clientCompanion.charToKeyStrokeSpec('S')
+    assertEquals(RemoteKeyCode.KEYCODE_S, capSpec?.keyCode)
+    assertEquals(true, capSpec?.needsShift)
+
+    val colonSpec = clientCompanion.charToKeyStrokeSpec(':')
+    assertEquals(RemoteKeyCode.KEYCODE_SEMICOLON, colonSpec?.keyCode)
+    assertEquals(true, colonSpec?.needsShift)
+
+    val questionSpec = clientCompanion.charToKeyStrokeSpec('?')
+    assertEquals(RemoteKeyCode.KEYCODE_SLASH, questionSpec?.keyCode)
+    assertEquals(true, questionSpec?.needsShift)
+
+    val slashSpec = clientCompanion.charToKeyStrokeSpec('/')
+    assertEquals(RemoteKeyCode.KEYCODE_SLASH, slashSpec?.keyCode)
+    assertEquals(false, slashSpec?.needsShift)
+
+    val equalsSpec = clientCompanion.charToKeyStrokeSpec('=')
+    assertEquals(RemoteKeyCode.KEYCODE_EQUALS, equalsSpec?.keyCode)
+    assertEquals(false, equalsSpec?.needsShift)
+
+    assertEquals(6, clientCompanion.commonPrefixLength("strangr", "stranger things"))
+    org.junit.Assert.assertTrue(clientCompanion.containsNonKeystrokeChars("पाताल लोक"))
+    org.junit.Assert.assertFalse(clientCompanion.containsNonKeystrokeChars("https://imdb.com/find?q=Dune_2"))
+
+    org.junit.Assert.assertTrue(clientCompanion.isKeystrokePreferredApp("com.netflix.ninja"))
+    org.junit.Assert.assertTrue(clientCompanion.isKeystrokePreferredApp("com.amazon.amazonvideo.livingroom"))
+    org.junit.Assert.assertTrue(clientCompanion.isKeystrokePreferredApp("in.startv.hotstar"))
+    org.junit.Assert.assertTrue(clientCompanion.isKeystrokePreferredApp("com.phlox.tvwebbrowser"))
+    org.junit.Assert.assertFalse(clientCompanion.isKeystrokePreferredApp("com.google.android.youtube.tv"))
+  }
 }

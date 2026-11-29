@@ -2486,6 +2486,187 @@ class ExampleRobolectricTest {
     org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     serverThread.join(1_500L)
   }
+
+  @Test
+  fun `mobile keyboard live typing, backspace diff, URL symbols, and search work in Netflix OTT apps and websites`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val certManager = CertificateManager(app)
+    val serverKeyStore = certManager.ensureClientIdentity()
+    val kmf =
+      javax.net.ssl.KeyManagerFactory.getInstance(
+        javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()
+      ).apply {
+        init(serverKeyStore, "yvtv_remote_keystore_pass".toCharArray())
+      }
+    val trustAll =
+      object : javax.net.ssl.X509TrustManager {
+        override fun checkClientTrusted(
+          chain: Array<out java.security.cert.X509Certificate>?,
+          authType: String?,
+        ) {}
+        override fun checkServerTrusted(
+          chain: Array<out java.security.cert.X509Certificate>?,
+          authType: String?,
+        ) {}
+        override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+      }
+    val serverSslContext =
+      javax.net.ssl.SSLContext.getInstance("TLS").apply {
+        init(kmf.keyManagers, arrayOf<javax.net.ssl.TrustManager>(trustAll), null)
+      }
+    val serverSocket =
+      (serverSslContext.serverSocketFactory.createServerSocket(0) as javax.net.ssl.SSLServerSocket)
+        .apply { needClientAuth = false }
+
+    val receivedMessages = java.util.Collections.synchronizedList(mutableListOf<com.example.proto.remote.RemoteMessage>())
+    val keepAliveLatch = java.util.concurrent.CountDownLatch(1)
+    val serverClientRef = java.util.concurrent.atomic.AtomicReference<javax.net.ssl.SSLSocket?>()
+    val serverThread =
+      Thread {
+        try {
+          val client = serverSocket.accept() as javax.net.ssl.SSLSocket
+          serverClientRef.set(client)
+          client.startHandshake()
+          val cfg =
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteConfigure(
+                com.example.proto.remote.RemoteConfigure.newBuilder().setCode1(622).build()
+              )
+              .build()
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(client.outputStream, cfg)
+
+          // Simulate Netflix active (custom search UI without RemoteImeShowRequest)
+          val netflixFocus =
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteImeKeyInject(
+                com.example.proto.remote.RemoteImeKeyInject.newBuilder()
+                  .setAppInfo(
+                    com.example.proto.remote.RemoteAppInfo.newBuilder()
+                      .setCounter(0)
+                      .setAppPackage("com.netflix.ninja")
+                      .setLabel("Netflix")
+                      .build()
+                  )
+                  .setTextFieldStatus(
+                    com.example.proto.remote.RemoteTextFieldStatus.newBuilder()
+                      .setCounterField(0)
+                      .setValue("")
+                      .setLabel("Search")
+                      .build()
+                  )
+                  .build()
+              )
+              .build()
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(client.outputStream, netflixFocus)
+
+          val reader =
+            Thread {
+              try {
+                while (true) {
+                  val bytes = com.example.remote.protocol.DelimitedStreamHelper.readDelimitedBytes(client.inputStream) ?: break
+                  val msg = com.example.proto.remote.RemoteMessage.parseFrom(bytes)
+                  receivedMessages.add(msg)
+                }
+              } catch (_: Throwable) {
+              }
+            }.apply { start() }
+
+          keepAliveLatch.await(5, java.util.concurrent.TimeUnit.SECONDS)
+          client.close()
+          reader.join(500L)
+        } catch (_: Throwable) {
+        } finally {
+          try { serverSocket.close() } catch (_: Exception) {}
+        }
+      }.apply { start() }
+
+    fun pumpMainLooperUntil(timeoutMs: Long = 6_000L, condition: () -> Boolean): Boolean {
+      val mainLooperShadow = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+      val deadline = System.currentTimeMillis() + timeoutMs
+      while (System.currentTimeMillis() < deadline) {
+        mainLooperShadow.idle()
+        if (condition()) return true
+        Thread.sleep(25L)
+        mainLooperShadow.idleFor(java.time.Duration.ofMillis(25))
+      }
+      mainLooperShadow.idle()
+      return condition()
+    }
+
+    val viewModel = com.example.remote.ui.RemoteViewModel(app)
+    viewModel.connectManualIp("127.0.0.1", serverSocket.localPort, "Living Room TV")
+    assertTrue(
+      pumpMainLooperUntil {
+        viewModel.uiState.value.connectionStatus is com.example.remote.ui.ConnectionStatus.Connected &&
+          viewModel.uiState.value.tvImeState.appPackage == "com.netflix.ninja"
+      },
+    )
+
+    // Reconstruct physical keystrokes received by Netflix on the TV
+    fun reconstructTypedKeys(messages: List<com.example.proto.remote.RemoteMessage>): String {
+      val sb = StringBuilder()
+      var shiftHeld = false
+      for (msg in messages) {
+        if (!msg.hasRemoteKeyInject()) continue
+        val inject = msg.remoteKeyInject
+        if (inject.keyCode == com.example.proto.remote.RemoteKeyCode.KEYCODE_SHIFT_LEFT) {
+          shiftHeld = inject.direction == com.example.proto.remote.RemoteDirection.START_LONG
+          continue
+        }
+        if (inject.direction != com.example.proto.remote.RemoteDirection.SHORT) continue
+        when (inject.keyCode) {
+          com.example.proto.remote.RemoteKeyCode.KEYCODE_DEL -> if (sb.isNotEmpty()) sb.deleteCharAt(sb.length - 1)
+          com.example.proto.remote.RemoteKeyCode.KEYCODE_SPACE -> sb.append(' ')
+          com.example.proto.remote.RemoteKeyCode.KEYCODE_ENTER -> sb.append('\n')
+          com.example.proto.remote.RemoteKeyCode.KEYCODE_PERIOD -> sb.append('.')
+          com.example.proto.remote.RemoteKeyCode.KEYCODE_SLASH -> sb.append(if (shiftHeld) '?' else '/')
+          com.example.proto.remote.RemoteKeyCode.KEYCODE_SEMICOLON -> sb.append(if (shiftHeld) ':' else ';')
+          com.example.proto.remote.RemoteKeyCode.KEYCODE_EQUALS -> sb.append('=')
+          else -> {
+            val num = inject.keyCode.number
+            if (num in com.example.proto.remote.RemoteKeyCode.KEYCODE_A_VALUE..com.example.proto.remote.RemoteKeyCode.KEYCODE_Z_VALUE) {
+              val base = ('a'.code + (num - com.example.proto.remote.RemoteKeyCode.KEYCODE_A_VALUE)).toChar()
+              sb.append(if (shiftHeld) base.uppercaseChar() else base)
+            } else if (num in com.example.proto.remote.RemoteKeyCode.KEYCODE_0_VALUE..com.example.proto.remote.RemoteKeyCode.KEYCODE_9_VALUE) {
+              sb.append(('0'.code + (num - com.example.proto.remote.RemoteKeyCode.KEYCODE_0_VALUE)).toChar())
+            }
+          }
+        }
+      }
+      return sb.toString()
+    }
+
+    // Open keyboard on Netflix, type incrementally with a typo + autocorrect diff, then press Search!
+    viewModel.openKeyboardSheet(true)
+    viewModel.sendKeyboardLiveText("Strangr", "", com.example.remote.ui.KeyboardInputMode.AUTO)
+    viewModel.sendKeyboardLiveText("Stranger Things", "Strangr", com.example.remote.ui.KeyboardInputMode.AUTO)
+    viewModel.submitKeyboardSearch("Stranger Things", com.example.remote.ui.KeyboardInputMode.AUTO)
+
+    assertTrue(
+      "Expected Netflix to receive exact live keystrokes + single Enter without duplicating 'Stranger Things'",
+      pumpMainLooperUntil {
+        reconstructTypedKeys(receivedMessages.toList()) == "Stranger Things\n"
+      },
+    )
+
+    // Clear and test a TV web browser / website URL with ':', '/', '.', '?', '='
+    receivedMessages.clear()
+    viewModel.sendKeyboardLiveText("", "Stranger Things", com.example.remote.ui.KeyboardInputMode.AUTO)
+    viewModel.sendKeyboardLiveText("https://imdb.com?q=Dune", "", com.example.remote.ui.KeyboardInputMode.AUTO)
+    viewModel.submitKeyboardSearch("https://imdb.com?q=Dune", com.example.remote.ui.KeyboardInputMode.AUTO)
+
+    assertTrue(
+      "Expected TV browser/website to receive full URL with shifted ':'/'?' and Enter",
+      pumpMainLooperUntil {
+        reconstructTypedKeys(receivedMessages.toList()).endsWith("https://imdb.com?q=Dune\n")
+      },
+    )
+
+    keepAliveLatch.countDown()
+    viewModel.disconnect()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    serverThread.join(1_500L)
+  }
 }
 
 

@@ -137,10 +137,21 @@ class MainActivityLaunchTest {
     composeTestRule.onNodeWithTag("voice_sheet_close_button").performClick()
     composeTestRule.waitForIdle()
 
-    // Open Keyboard sheet, test Voice handoff from keyboard, and close cleanly
+    // Open Keyboard sheet, test Auto / Direct Keys / IME Sync modes + typing + search submit + Voice handoff
     composeTestRule.onNodeWithTag("btn_open_keyboard").performScrollTo().performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("keyboard_search_input").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("keyboard_mode_auto").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("keyboard_mode_direct").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("keyboard_mode_ime").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("keyboard_mode_auto").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("keyboard_search_input").performTextInput("Stranger Things")
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("keyboard_submit_search").performClick()
+    composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("keyboard_voice_btn").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("voice_command_sheet").assertIsDisplayed()

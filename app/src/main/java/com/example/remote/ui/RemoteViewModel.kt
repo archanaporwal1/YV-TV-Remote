@@ -35,6 +35,7 @@ import com.example.remote.protocol.OttLaunchOutcome
 import com.example.remote.protocol.PairingClient
 import com.example.remote.protocol.RemoteControlClient
 import com.example.remote.protocol.TvImeState
+import com.example.remote.protocol.TvVolumeState
 import com.example.remote.update.AppReleaseInfo
 import com.example.remote.update.AppUpdateManager
 import com.example.remote.update.UpdateCheckJobService
@@ -142,7 +143,9 @@ data class RemoteUiState(
   val showCustomizeUiSheet: Boolean = false,
   val showOttAppsSheet: Boolean = false,
   val showKeyboardSheet: Boolean = false,
+  val showNumberPadSheet: Boolean = false,
   val tvImeState: TvImeState = TvImeState(),
+  val tvVolumeState: TvVolumeState = TvVolumeState(),
   val voiceState: VoiceInputUiState = VoiceInputUiState(),
   val statusBannerMessage: String? = null,
   val availableUpdate: AppReleaseInfo? = null,
@@ -194,6 +197,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   private val reconnectMutex = Mutex()
   private val keyboardInputMutex = Mutex()
   @Volatile private var syncedDirectKeyText: String = ""
+  @Volatile private var pendingSharedContent: String? = null
   private val safeCoroutineHandler =
     CoroutineExceptionHandler { _, throwable ->
       if (throwable is VirtualMachineError) throw throwable
@@ -225,6 +229,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     observeDiscovery()
     observeRemoteSession()
     observeTvImeState()
+    observeTvVolumeState()
     observeDetectedTvApps()
     observeVoiceSessionRequests()
     registerNetworkCallback()
@@ -269,6 +274,14 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             showKeyboardSheet = if (shouldAutoOpenKeyboard) true else state.showKeyboardSheet,
           )
         }
+      }
+    }
+  }
+
+  private fun observeTvVolumeState() {
+    viewModelScope.launch(safeCoroutineHandler) {
+      remoteClient.volumeState.collect { volume ->
+        _uiState.update { it.copy(tvVolumeState = volume) }
       }
     }
   }
@@ -579,6 +592,10 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                       },
                   )
                 }
+              }
+              pendingSharedContent?.let { queued ->
+                pendingSharedContent = null
+                handleIncomingShareText(queued)
               }
             }
           }
@@ -1302,6 +1319,75 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   fun openOttAppsSheet(show: Boolean) {
     feedbackManager.trigger(FeedbackCue.NAV_TICK, _uiState.value.settings)
     _uiState.update { it.copy(showOttAppsSheet = show) }
+  }
+
+  fun openNumberPadSheet(show: Boolean) {
+    feedbackManager.trigger(FeedbackCue.NAV_TICK, _uiState.value.settings)
+    _uiState.update { it.copy(showNumberPadSheet = show) }
+  }
+
+  fun handleHardwareVolumeKey(isVolumeUp: Boolean): Boolean {
+    val state = _uiState.value
+    if (!state.settings.hardwareVolumeKeysEnabled) return false
+    if (state.showConnectionHub || state.showKeyboardSheet || state.showSettingsSheet || state.showCustomizeUiSheet) {
+      return false
+    }
+    if (state.connectionStatus !is ConnectionStatus.Connected) return false
+    sendKey(
+      keyCode = if (isVolumeUp) RemoteKeyCode.KEYCODE_VOLUME_UP else RemoteKeyCode.KEYCODE_VOLUME_DOWN,
+      cue = FeedbackCue.VOLUME_STEP,
+    )
+    return true
+  }
+
+  fun launchUrlOnTv(rawInput: String) {
+    val clean = rawInput.trim()
+    if (clean.isEmpty()) return
+    val normalized = TvAppShortcuts.normalizeAppLink(clean)
+    feedbackManager.trigger(FeedbackCue.POWER_OR_APP, _uiState.value.settings)
+    viewModelScope.launch(safeCoroutineHandler) {
+      val sent =
+        sendWithAutoRecovery(userInitiated = true) {
+          remoteClient.launchApp(normalized)
+        }
+      _uiState.update {
+        it.copy(
+          showNumberPadSheet = if (sent) false else it.showNumberPadSheet,
+          statusBannerMessage =
+            if (sent) "Opened link on TV"
+            else "Connect to your TV to open links on screen.",
+        )
+      }
+    }
+  }
+
+  fun handleIncomingShareText(sharedText: String) {
+    val clean = sharedText.trim()
+    if (clean.isEmpty()) return
+    val extractedUrl =
+      Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE)
+        .find(clean)
+        ?.value
+        ?.trimEnd('.', ',', ';', ')')
+
+    if (_uiState.value.connectionStatus !is ConnectionStatus.Connected) {
+      pendingSharedContent = clean
+      _uiState.update {
+        it.copy(
+          statusBannerMessage =
+            if (extractedUrl != null) "Link queued — connect to a TV to open it."
+            else "Text queued — connect to a TV to search.",
+        )
+      }
+      return
+    }
+
+    _uiState.update { it.copy(showConnectionHub = false) }
+    if (extractedUrl != null) {
+      launchUrlOnTv(extractedUrl)
+    } else {
+      executeVoiceTvSearch(clean)
+    }
   }
 
   fun openKeyboardSheet(show: Boolean) {
@@ -2036,6 +2122,12 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
   fun updateSoundVolume(volume: Float) {
     val updated = _uiState.value.settings.copy(soundVolume = volume.coerceIn(0f, 1f))
+    prefsStore.saveSettings(updated)
+    _uiState.update { it.copy(settings = updated) }
+  }
+
+  fun updateHardwareVolumeKeysEnabled(enabled: Boolean) {
+    val updated = _uiState.value.settings.copy(hardwareVolumeKeysEnabled = enabled)
     prefsStore.saveSettings(updated)
     _uiState.update { it.copy(settings = updated) }
   }

@@ -1,5 +1,6 @@
 package com.example.remote.ui
 
+import android.content.ClipboardManager
 import android.content.Context
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.BorderStroke
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Search
@@ -292,7 +294,7 @@ fun KeyboardSearchSheet(
 
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         OutlinedButton(
           onClick = {
@@ -308,8 +310,34 @@ fun KeyboardSearchSheet(
             contentDescription = null,
             modifier = Modifier.size(18.dp),
           )
-          Spacer(Modifier.width(6.dp))
+          Spacer(Modifier.width(5.dp))
           Text("TV Search", maxLines = 1, softWrap = false)
+        }
+
+        OutlinedButton(
+          onClick = {
+            runCatching {
+              val clipboard =
+                context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+              val clipText = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+              if (clipText.isNotEmpty()) {
+                val prev = query
+                query = clipText
+                onLiveTextChange(clipText, prev, inputMode)
+              }
+            }
+          },
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+          modifier = Modifier.height(48.dp).testTag("keyboard_paste_btn"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.ContentPaste,
+            contentDescription = "Paste clipboard text to TV",
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(Modifier.width(4.dp))
+          Text("Paste", maxLines = 1, softWrap = false)
         }
 
         Button(
@@ -327,9 +355,9 @@ fun KeyboardSearchSheet(
             contentDescription = null,
             modifier = Modifier.size(18.dp),
           )
-          Spacer(Modifier.width(6.dp))
+          Spacer(Modifier.width(5.dp))
           Text(
-            text = if (inputMode == KeyboardInputMode.DIRECT_KEYS) "Go / Enter" else "Search",
+            text = if (inputMode == KeyboardInputMode.DIRECT_KEYS) "Go" else "Search",
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             softWrap = false,

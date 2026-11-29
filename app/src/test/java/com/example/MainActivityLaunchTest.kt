@@ -47,6 +47,9 @@ class MainActivityLaunchTest {
     composeTestRule.onNodeWithTag("hub_settings_button").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("settings_list")
+      .performScrollToNode(hasTestTag("settings_hardware_volume_switch"))
+    composeTestRule.onNodeWithTag("settings_hardware_volume_switch").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("settings_list")
       .performScrollToNode(hasTestTag("settings_check_updates_button"))
     composeTestRule.onNodeWithTag("settings_autoupdate_switch").assertIsDisplayed()
     composeTestRule.onNodeWithTag("settings_check_updates_button").performClick()
@@ -105,6 +108,21 @@ class MainActivityLaunchTest {
     composeTestRule.onNodeWithTag("keyboard_close_button").performClick()
     composeTestRule.waitForIdle()
 
+    // Open Number Pad & TV Tools sheet -> test digits, CC/Guide, and Open Website/Link on TV
+    composeTestRule.onNodeWithTag("btn_open_numpad").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("numpad_sheet").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("numpad_key_7").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("numpad_key_0").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("numpad_key_captions").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("numpad_key_guide").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("numpad_open_url_input").performScrollTo().performTextInput("imdb.com")
+    composeTestRule.onNodeWithTag("numpad_open_url_button").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("numpad_close_button").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("numpad_sheet").assertDoesNotExist()
+
     // Switch to Touchpad and back to D-Pad
     composeTestRule.onNodeWithTag("mode_touchpad_button").performScrollTo().performClick()
     composeTestRule.waitForIdle()
@@ -137,10 +155,11 @@ class MainActivityLaunchTest {
     composeTestRule.onNodeWithTag("voice_sheet_close_button").performClick()
     composeTestRule.waitForIdle()
 
-    // Open Keyboard sheet, test Auto / Direct Keys / IME Sync modes + typing + search submit + Voice handoff
+    // Open Keyboard sheet, test Auto / Direct Keys / IME Sync modes + paste button + typing + search submit + Voice handoff
     composeTestRule.onNodeWithTag("btn_open_keyboard").performScrollTo().performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("keyboard_search_input").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("keyboard_paste_btn").assertIsDisplayed()
     composeTestRule.onNodeWithTag("keyboard_mode_auto").assertIsDisplayed()
     composeTestRule.onNodeWithTag("keyboard_mode_direct").performClick()
     composeTestRule.waitForIdle()

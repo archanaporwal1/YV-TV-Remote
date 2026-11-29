@@ -62,6 +62,14 @@ data class TvImeState(
   val isImeRequested: Boolean = false,
 )
 
+data class TvVolumeState(
+  val level: Int = 0,
+  val max: Int = 0,
+  val isMuted: Boolean = false,
+  val playerModel: String = "",
+  val isAvailable: Boolean = false,
+)
+
 data class DetectedTvAppSignal(
   val packageName: String,
   val label: String,
@@ -107,6 +115,9 @@ class RemoteControlClient(
 
   private val _imeState = MutableStateFlow(TvImeState())
   val imeState: StateFlow<TvImeState> = _imeState.asStateFlow()
+
+  private val _volumeState = MutableStateFlow(TvVolumeState())
+  val volumeState: StateFlow<TvVolumeState> = _volumeState.asStateFlow()
 
   private val _appLinkErrors = MutableSharedFlow<String>(extraBufferCapacity = 32)
   val appLinkErrors: SharedFlow<String> = _appLinkErrors.asSharedFlow()
@@ -446,6 +457,17 @@ class RemoteControlClient(
           }
           message.hasRemoteStart() -> {
             _sessionEvent.value = SessionEvent.Connected
+          }
+          message.hasRemoteSetVolumeLevel() -> {
+            val vol = message.remoteSetVolumeLevel
+            _volumeState.value =
+              TvVolumeState(
+                level = vol.volumeLevel,
+                max = vol.volumeMax,
+                isMuted = vol.volumeMuted,
+                playerModel = vol.playerModel.trim(),
+                isAvailable = vol.volumeMax > 0 || vol.volumeMuted || vol.volumeLevel > 0,
+              )
           }
           message.hasRemoteVoiceBegin() -> {
             _voiceSessionRequest.value = message.remoteVoiceBegin.sessionId
@@ -804,6 +826,7 @@ class RemoteControlClient(
   fun disconnect() {
     teardownSessionOnly()
     _imeState.value = TvImeState()
+    _volumeState.value = TvVolumeState()
     _voiceSessionRequest.value = null
     _sessionEvent.value = SessionEvent.Disconnected
   }

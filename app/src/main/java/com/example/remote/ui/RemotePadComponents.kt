@@ -90,6 +90,7 @@ import com.example.proto.remote.RemoteKeyCode
 import com.example.remote.data.TvAppShortcut
 import com.example.remote.data.TvAppShortcuts
 import com.example.remote.feedback.FeedbackCue
+import com.example.remote.protocol.TvVolumeState
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.cos
@@ -433,12 +434,14 @@ fun ClassicDPadPod(
 @Composable
 fun TouchpadSurfacePod(
   onKey: (RemoteKeyCode, FeedbackCue) -> Unit,
+  onKeyHoldStart: (RemoteKeyCode, FeedbackCue) -> Unit = { _, _ -> },
+  onKeyHoldEnd: (RemoteKeyCode) -> Unit = {},
   modifier: Modifier = Modifier,
   compact: Boolean = false,
   targetHeight: Dp = Dp.Unspecified,
 ) {
   val thresholdPx = with(LocalDensity.current) { 42.dp.toPx() }
-  var lastGestureLabel by remember { mutableStateOf("Swipe to navigate • Tap for OK") }
+  var lastGestureLabel by remember { mutableStateOf("Tap OK • Double-Tap Back • Swipe Nav") }
   val primaryCyan = MaterialTheme.colorScheme.primary
   val padHeight =
     if (targetHeight.isSpecified) targetHeight.coerceIn(168.dp, 288.dp)
@@ -458,7 +461,16 @@ fun TouchpadSurfacePod(
             onTap = {
               lastGestureLabel = "OK Selected"
               onKey(RemoteKeyCode.KEYCODE_DPAD_CENTER, FeedbackCue.CONFIRM_CHIME)
-            }
+            },
+            onDoubleTap = {
+              lastGestureLabel = "Back"
+              onKey(RemoteKeyCode.KEYCODE_BACK, FeedbackCue.BACK_HOME)
+            },
+            onLongPress = {
+              lastGestureLabel = "Context / Hold OK"
+              onKeyHoldStart(RemoteKeyCode.KEYCODE_DPAD_CENTER, FeedbackCue.CONFIRM_CHIME)
+              onKeyHoldEnd(RemoteKeyCode.KEYCODE_DPAD_CENTER)
+            },
           )
         }
         .pointerInput(thresholdPx) {
@@ -647,6 +659,7 @@ fun VolumeAndChannelPod(
   onKeyHoldStart: (RemoteKeyCode, FeedbackCue) -> Unit = { _, _ -> },
   onKeyHoldEnd: (RemoteKeyCode) -> Unit = {},
   isListening: Boolean = false,
+  volumeState: TvVolumeState = TvVolumeState(),
   onOpenVoiceInput: () -> Unit = {},
   onTriggerTvAssistant: () -> Unit = {},
   modifier: Modifier = Modifier,
@@ -721,16 +734,28 @@ fun VolumeAndChannelPod(
           modifier = Modifier.padding(vertical = 2.dp),
         ) {
           Icon(
-            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+            imageVector =
+              if (volumeState.isMuted) Icons.AutoMirrored.Rounded.VolumeOff
+              else Icons.AutoMirrored.Rounded.VolumeUp,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
+            tint =
+              if (volumeState.isMuted) MaterialTheme.colorScheme.error
+              else MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(14.dp),
           )
+          val volLabel =
+            when {
+              volumeState.isMuted -> "MUTED"
+              volumeState.isAvailable -> "VOL ${volumeState.level}"
+              else -> "VOL"
+            }
           Text(
-            text = "VOL",
+            text = volLabel,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color =
+              if (volumeState.isMuted) MaterialTheme.colorScheme.error
+              else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             softWrap = false,
           )
@@ -808,8 +833,12 @@ fun VolumeAndChannelPod(
         onClick = { onKey(RemoteKeyCode.KEYCODE_VOLUME_MUTE, FeedbackCue.VOLUME_STEP) },
         contentDescription = "Mute",
         shape = RoundedCornerShape(18.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
-        borderColor = MaterialTheme.colorScheme.outlineVariant,
+        containerColor =
+          if (volumeState.isMuted) MaterialTheme.colorScheme.errorContainer
+          else MaterialTheme.colorScheme.surface,
+        borderColor =
+          if (volumeState.isMuted) MaterialTheme.colorScheme.error
+          else MaterialTheme.colorScheme.outlineVariant,
         modifier = Modifier.fillMaxWidth().height(centerButtonHeight).testTag("btn_mute"),
       ) {
         Row(
@@ -820,13 +849,18 @@ fun VolumeAndChannelPod(
           Icon(
             imageVector = Icons.AutoMirrored.Rounded.VolumeOff,
             contentDescription = "Mute",
-            tint = MaterialTheme.colorScheme.onSurface,
+            tint =
+              if (volumeState.isMuted) MaterialTheme.colorScheme.error
+              else MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.size(19.dp),
           )
           Text(
-            text = "Mute",
+            text = if (volumeState.isMuted) "Unmute" else "Mute",
             style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = if (volumeState.isMuted) FontWeight.Bold else FontWeight.Medium,
+            color =
+              if (volumeState.isMuted) MaterialTheme.colorScheme.error
+              else MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             softWrap = false,
           )

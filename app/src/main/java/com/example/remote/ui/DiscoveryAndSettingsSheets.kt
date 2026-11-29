@@ -1231,6 +1231,7 @@ fun SettingsModalSheet(
   onToggleHaptics: (Boolean) -> Unit,
   onToggleSound: (Boolean) -> Unit,
   onChangeSoundVolume: (Float) -> Unit,
+  onToggleHardwareVolumeKeys: (Boolean) -> Unit = {},
   onTestFeedback: () -> Unit,
   onToggleAutoReconnect: (Boolean) -> Unit,
   onToggleAutoCheckUpdates: (Boolean) -> Unit,
@@ -1530,6 +1531,44 @@ fun SettingsModalSheet(
                   modifier = Modifier.testTag("settings_sound_volume_slider"),
                 )
               }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f),
+              ) {
+                Icon(
+                  imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                )
+                Column {
+                  Text("Hardware Volume Buttons", style = MaterialTheme.typography.titleSmall)
+                  Text(
+                    "Use your phone's side volume keys to control TV volume",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+              Switch(
+                checked = uiState.settings.hardwareVolumeKeysEnabled,
+                onCheckedChange = onToggleHardwareVolumeKeys,
+                colors =
+                  SwitchDefaults.colors(
+                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                    checkedTrackColor = MaterialTheme.colorScheme.primary,
+                  ),
+                modifier = Modifier.testTag("settings_hardware_volume_switch"),
+              )
             }
 
             OutlinedButton(

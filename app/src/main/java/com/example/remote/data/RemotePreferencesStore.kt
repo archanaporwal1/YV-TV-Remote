@@ -31,6 +31,7 @@ data class AppSettings(
   val hapticsEnabled: Boolean = true,
   val soundEnabled: Boolean = true,
   val soundVolume: Float = 0.7f,
+  val hardwareVolumeKeysEnabled: Boolean = true,
   val autoReconnectEnabled: Boolean = true,
   val autoCheckUpdates: Boolean = true,
   val releaseRepoOverride: String = "",
@@ -259,6 +260,7 @@ class RemotePreferencesStore(context: Context) {
       hapticsEnabled = prefs.getBoolean(KEY_HAPTICS_ENABLED, true),
       soundEnabled = prefs.getBoolean(KEY_SOUND_ENABLED, true),
       soundVolume = prefs.getFloat(KEY_SOUND_VOLUME, 0.7f).coerceIn(0f, 1f),
+      hardwareVolumeKeysEnabled = prefs.getBoolean(KEY_HARDWARE_VOLUME_KEYS, true),
       autoReconnectEnabled = prefs.getBoolean(KEY_AUTO_RECONNECT, true),
       autoCheckUpdates = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true),
       releaseRepoOverride = prefs.getString(KEY_RELEASE_REPO_OVERRIDE, "").orEmpty(),
@@ -270,6 +272,7 @@ class RemotePreferencesStore(context: Context) {
       .putBoolean(KEY_HAPTICS_ENABLED, settings.hapticsEnabled)
       .putBoolean(KEY_SOUND_ENABLED, settings.soundEnabled)
       .putFloat(KEY_SOUND_VOLUME, settings.soundVolume.coerceIn(0f, 1f))
+      .putBoolean(KEY_HARDWARE_VOLUME_KEYS, settings.hardwareVolumeKeysEnabled)
       .putBoolean(KEY_AUTO_RECONNECT, settings.autoReconnectEnabled)
       .putBoolean(KEY_AUTO_CHECK_UPDATES, settings.autoCheckUpdates)
       .putString(KEY_RELEASE_REPO_OVERRIDE, settings.releaseRepoOverride.trim())
@@ -483,6 +486,7 @@ class RemotePreferencesStore(context: Context) {
     private const val KEY_HAPTICS_ENABLED = "settings_haptics_enabled"
     private const val KEY_SOUND_ENABLED = "settings_sound_enabled"
     private const val KEY_SOUND_VOLUME = "settings_sound_volume"
+    private const val KEY_HARDWARE_VOLUME_KEYS = "settings_hardware_volume_keys"
     private const val KEY_AUTO_RECONNECT = "settings_auto_reconnect"
     private const val KEY_AUTO_CHECK_UPDATES = "settings_auto_check_updates"
     private const val KEY_RELEASE_REPO_OVERRIDE = "settings_release_repo_override"

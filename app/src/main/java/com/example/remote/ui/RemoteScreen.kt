@@ -19,6 +19,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -358,6 +360,7 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
             onOpenCustomizeUi = { viewModel.openCustomizeUiSheet(true) },
             onOpenSettings = { viewModel.openSettingsSheet(true) },
             onOpenOttApps = { viewModel.openOttAppsSheet(true) },
+            onOpenNumberPad = { viewModel.openNumberPadSheet(true) },
             onOpenKeyboard = { viewModel.openKeyboardSheet(true) },
             onOpenSearch = { viewModel.openSearchWithKeyboard() },
             onOpenVoiceInput = triggerVoiceInputFlow,
@@ -480,6 +483,7 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
       onToggleHaptics = { viewModel.updateHapticsEnabled(it) },
       onToggleSound = { viewModel.updateSoundEnabled(it) },
       onChangeSoundVolume = { viewModel.updateSoundVolume(it) },
+      onToggleHardwareVolumeKeys = { viewModel.updateHardwareVolumeKeysEnabled(it) },
       onTestFeedback = { viewModel.previewFeedback() },
       onToggleAutoReconnect = { viewModel.updateAutoReconnect(it) },
       onToggleAutoCheckUpdates = { enabled ->
@@ -615,6 +619,14 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
     )
   }
 
+  if (uiState.showNumberPadSheet) {
+    NumberPadAndToolsSheet(
+      onDismiss = { viewModel.openNumberPadSheet(false) },
+      onSendKey = { keyCode, cue -> viewModel.sendKey(keyCode, cue) },
+      onLaunchUrlOnTv = { url -> viewModel.launchUrlOnTv(url) },
+    )
+  }
+
   if (uiState.voiceState.showVoiceSheet) {
     VoiceCommandSheet(
       voiceState = uiState.voiceState,
@@ -675,6 +687,7 @@ fun RemoteControlScreen(
   onOpenCustomizeUi: () -> Unit,
   onOpenSettings: () -> Unit,
   onOpenOttApps: () -> Unit = {},
+  onOpenNumberPad: () -> Unit = {},
   onOpenKeyboard: () -> Unit,
   onOpenSearch: () -> Unit = onOpenKeyboard,
   onOpenVoiceInput: () -> Unit = {},
@@ -743,7 +756,7 @@ fun RemoteControlScreen(
         adaptiveConsoleHeight = (columnBudget * 0.48f).coerceIn(154.dp, 182.dp)
         adaptiveMediaHeight = (columnBudget * 0.14f).coerceIn(48.dp, 56.dp)
       } else {
-        val headerRowHeight = 48.dp
+        val headerRowHeight = if (uiPrefs.showQuickSearchBar && availWidth < 440.dp) 104.dp else 48.dp
         val showNav = uiPrefs.showNavigationRow
         val showVol = uiPrefs.showVolumeAndChannel
         val showMedia = uiPrefs.showMediaTransport
@@ -783,6 +796,7 @@ fun RemoteControlScreen(
         RemoteTopTelemetryBar(
           status = uiState.connectionStatus,
           activeProfileName = activeProfileName,
+          activeTvAppLabel = uiState.tvImeState.appLabel,
           onOpenConnectionHub = onOpenConnectionHub,
           onOpenCustomizeUi = onOpenCustomizeUi,
           onOpenSettings = onOpenSettings,
@@ -829,9 +843,11 @@ fun RemoteControlScreen(
                   isImeRequested = uiState.tvImeState.isImeRequested,
                   showQuickSearchBar = uiPrefs.showQuickSearchBar,
                   narrowWidth = isNarrowWidth,
+                  splitHeaderActions = true,
                   onSwitch = onSwitchInputMode,
                   onOpenKeyboard = onOpenKeyboard,
                   onOpenSearch = onOpenSearch,
+                  onOpenNumberPad = onOpenNumberPad,
                   onOpenOttApps = onOpenOttApps,
                 )
                 if (uiState.inputMode == RemoteInputMode.DPAD) {
@@ -845,6 +861,8 @@ fun RemoteControlScreen(
                 } else {
                   TouchpadSurfacePod(
                     onKey = onSendKey,
+                    onKeyHoldStart = onKeyHoldStart,
+                    onKeyHoldEnd = onKeyHoldEnd,
                     compact = compact,
                     targetHeight = adaptivePodSize,
                   )
@@ -870,6 +888,7 @@ fun RemoteControlScreen(
                     onKeyHoldStart = onKeyHoldStart,
                     onKeyHoldEnd = onKeyHoldEnd,
                     isListening = uiState.voiceState.isListening,
+                    volumeState = uiState.tvVolumeState,
                     onOpenVoiceInput = onOpenVoiceInput,
                     onTriggerTvAssistant = onTriggerTvVoiceAssistant,
                     compact = compact,
@@ -915,9 +934,11 @@ fun RemoteControlScreen(
                 isImeRequested = uiState.tvImeState.isImeRequested,
                 showQuickSearchBar = uiPrefs.showQuickSearchBar,
                 narrowWidth = isNarrowWidth,
+                splitHeaderActions = availWidth < 440.dp,
                 onSwitch = onSwitchInputMode,
                 onOpenKeyboard = onOpenKeyboard,
                 onOpenSearch = onOpenSearch,
+                onOpenNumberPad = onOpenNumberPad,
                 onOpenOttApps = onOpenOttApps,
               )
 
@@ -932,6 +953,8 @@ fun RemoteControlScreen(
               } else {
                 TouchpadSurfacePod(
                   onKey = onSendKey,
+                  onKeyHoldStart = onKeyHoldStart,
+                  onKeyHoldEnd = onKeyHoldEnd,
                   compact = compact,
                   targetHeight = adaptivePodSize,
                 )
@@ -953,6 +976,7 @@ fun RemoteControlScreen(
                   onKeyHoldStart = onKeyHoldStart,
                   onKeyHoldEnd = onKeyHoldEnd,
                   isListening = uiState.voiceState.isListening,
+                  volumeState = uiState.tvVolumeState,
                   onOpenVoiceInput = onOpenVoiceInput,
                   onTriggerTvAssistant = onTriggerTvVoiceAssistant,
                   compact = compact,
@@ -1108,6 +1132,7 @@ private fun TelemetryStatusDot(
 private fun RemoteTopTelemetryBar(
   status: ConnectionStatus,
   activeProfileName: String,
+  activeTvAppLabel: String = "",
   onOpenConnectionHub: () -> Unit,
   onOpenCustomizeUi: () -> Unit,
   onOpenSettings: () -> Unit,
@@ -1115,8 +1140,13 @@ private fun RemoteTopTelemetryBar(
 ) {
   val (title, subtitle, dotColor) =
     when (status) {
-      is ConnectionStatus.Connected ->
-        Triple(status.displayName, "${status.ipAddress}:${status.port} • $activeProfileName", MaterialTheme.colorScheme.tertiary)
+      is ConnectionStatus.Connected -> {
+        val appPart = activeTvAppLabel.trim().takeIf { it.isNotEmpty() }
+        val detail =
+          if (appPart != null) "$appPart • ${status.ipAddress}"
+          else "${status.ipAddress}:${status.port} • $activeProfileName"
+        Triple(status.displayName, detail, MaterialTheme.colorScheme.tertiary)
+      }
       is ConnectionStatus.Connecting ->
         Triple(
           if (status.isSilentAutoHeal) "Reconnecting..." else "Connecting...",
@@ -1237,87 +1267,48 @@ private fun ModeAndKeyboardHeaderRow(
   isImeRequested: Boolean,
   showQuickSearchBar: Boolean,
   narrowWidth: Boolean = false,
+  splitHeaderActions: Boolean = false,
   onSwitch: (RemoteInputMode) -> Unit,
   onOpenKeyboard: () -> Unit,
   onOpenSearch: () -> Unit,
+  onOpenNumberPad: () -> Unit,
   onOpenOttApps: () -> Unit,
 ) {
-  Row(
-    modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = Arrangement.SpaceBetween,
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    InputModeSwitcher(
-      mode = mode,
-      compactPills = narrowWidth,
-      onSwitch = onSwitch,
-    )
-
-    Row(
-      horizontalArrangement = Arrangement.spacedBy(if (narrowWidth) 6.dp else 8.dp),
-      verticalAlignment = Alignment.CenterVertically,
+  if (splitHeaderActions && showQuickSearchBar) {
+    Column(
+      modifier = Modifier.fillMaxWidth(),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      if (showQuickSearchBar) {
-        TactileKeyButton(
-          onClick = onOpenSearch,
-          contentDescription = "TV Search",
-          shape = CircleShape,
-          containerColor = MaterialTheme.colorScheme.surface,
-          borderColor = MaterialTheme.colorScheme.outlineVariant,
-          modifier = Modifier.size(48.dp).testTag("btn_tv_search"),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Search,
-            contentDescription = "Search on TV",
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(20.dp),
-          )
-        }
-
-        TactileKeyButton(
-          onClick = onOpenKeyboard,
-          contentDescription = "Mobile Keyboard",
-          shape = CircleShape,
-          containerColor =
-            if (isImeRequested) MaterialTheme.colorScheme.primaryContainer
-            else MaterialTheme.colorScheme.surface,
-          borderColor =
-            if (isImeRequested) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.outlineVariant,
-          modifier = Modifier.size(48.dp).testTag("btn_open_keyboard"),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Keyboard,
-            contentDescription = "Open Mobile Keyboard",
-            tint =
-              if (isImeRequested) MaterialTheme.colorScheme.primary
-              else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(20.dp),
-          )
-        }
-      }
-
-      // On-demand OTT Apps Drawer Trigger (OTT apps shown only when requested)
-      TactileKeyButton(
-        onClick = onOpenOttApps,
-        contentDescription = "OTT Apps",
-        shape = RoundedCornerShape(999.dp),
-        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-        modifier = Modifier.height(48.dp).testTag("btn_open_ott_apps"),
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        Row(
-          modifier = Modifier.padding(horizontal = if (narrowWidth) 10.dp else 12.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        InputModeSwitcher(
+          mode = mode,
+          compactPills = narrowWidth,
+          onSwitch = onSwitch,
+        )
+
+        TactileKeyButton(
+          onClick = onOpenOttApps,
+          contentDescription = "OTT Apps",
+          shape = RoundedCornerShape(999.dp),
+          containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+          borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+          modifier = Modifier.height(48.dp).testTag("btn_open_ott_apps"),
         ) {
-          Icon(
-            imageVector = Icons.Rounded.Apps,
-            contentDescription = "Open OTT Apps",
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp),
-          )
-          if (!narrowWidth) {
+          Row(
+            modifier = Modifier.padding(horizontal = if (narrowWidth) 10.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Apps,
+              contentDescription = "Open OTT Apps",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(18.dp),
+            )
             Text(
               text = "Apps",
               style = MaterialTheme.typography.labelLarge,
@@ -1326,6 +1317,216 @@ private fun ModeAndKeyboardHeaderRow(
               maxLines = 1,
               softWrap = false,
             )
+          }
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        TactileKeyButton(
+          onClick = onOpenSearch,
+          contentDescription = "TV Search",
+          shape = RoundedCornerShape(16.dp),
+          containerColor = MaterialTheme.colorScheme.surface,
+          borderColor = MaterialTheme.colorScheme.outlineVariant,
+          modifier = Modifier.weight(1f).height(48.dp).testTag("btn_tv_search"),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Search,
+              contentDescription = "Search on TV",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = "Search",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 1,
+              softWrap = false,
+            )
+          }
+        }
+
+        TactileKeyButton(
+          onClick = onOpenKeyboard,
+          contentDescription = "Mobile Keyboard",
+          shape = RoundedCornerShape(16.dp),
+          containerColor =
+            if (isImeRequested) MaterialTheme.colorScheme.primaryContainer
+            else MaterialTheme.colorScheme.surface,
+          borderColor =
+            if (isImeRequested) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.outlineVariant,
+          modifier = Modifier.weight(1f).height(48.dp).testTag("btn_open_keyboard"),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Keyboard,
+              contentDescription = "Open Mobile Keyboard",
+              tint =
+                if (isImeRequested) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = "Type",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
+              color =
+                if (isImeRequested) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurface,
+              maxLines = 1,
+              softWrap = false,
+            )
+          }
+        }
+
+        TactileKeyButton(
+          onClick = onOpenNumberPad,
+          contentDescription = "Numeric Keypad and TV Tools",
+          shape = RoundedCornerShape(16.dp),
+          containerColor = MaterialTheme.colorScheme.surface,
+          borderColor = MaterialTheme.colorScheme.outlineVariant,
+          modifier = Modifier.weight(1f).height(48.dp).testTag("btn_open_numpad"),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Dialpad,
+              contentDescription = "Open 0-9 Keypad & TV Tools",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = "123",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 1,
+              softWrap = false,
+            )
+          }
+        }
+      }
+    }
+  } else {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      InputModeSwitcher(
+        mode = mode,
+        compactPills = narrowWidth,
+        onSwitch = onSwitch,
+      )
+
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(if (narrowWidth) 4.dp else 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        if (showQuickSearchBar) {
+          TactileKeyButton(
+            onClick = onOpenSearch,
+            contentDescription = "TV Search",
+            shape = CircleShape,
+            containerColor = MaterialTheme.colorScheme.surface,
+            borderColor = MaterialTheme.colorScheme.outlineVariant,
+            modifier = Modifier.size(48.dp).testTag("btn_tv_search"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Search,
+              contentDescription = "Search on TV",
+              tint = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+
+          TactileKeyButton(
+            onClick = onOpenKeyboard,
+            contentDescription = "Mobile Keyboard",
+            shape = CircleShape,
+            containerColor =
+              if (isImeRequested) MaterialTheme.colorScheme.primaryContainer
+              else MaterialTheme.colorScheme.surface,
+            borderColor =
+              if (isImeRequested) MaterialTheme.colorScheme.primary
+              else MaterialTheme.colorScheme.outlineVariant,
+            modifier = Modifier.size(48.dp).testTag("btn_open_keyboard"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Keyboard,
+              contentDescription = "Open Mobile Keyboard",
+              tint =
+                if (isImeRequested) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+        }
+
+        TactileKeyButton(
+          onClick = onOpenNumberPad,
+          contentDescription = "Numeric Keypad and TV Tools",
+          shape = CircleShape,
+          containerColor = MaterialTheme.colorScheme.surface,
+          borderColor = MaterialTheme.colorScheme.outlineVariant,
+          modifier = Modifier.size(48.dp).testTag("btn_open_numpad"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Dialpad,
+            contentDescription = "Open 0-9 Keypad & TV Tools",
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(20.dp),
+          )
+        }
+
+        // On-demand OTT Apps Drawer Trigger (OTT apps shown only when requested)
+        TactileKeyButton(
+          onClick = onOpenOttApps,
+          contentDescription = "OTT Apps",
+          shape = RoundedCornerShape(999.dp),
+          containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+          borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+          modifier = Modifier.height(48.dp).testTag("btn_open_ott_apps"),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = if (narrowWidth) 10.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Apps,
+              contentDescription = "Open OTT Apps",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(18.dp),
+            )
+            if (!narrowWidth) {
+              Text(
+                text = "Apps",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                softWrap = false,
+              )
+            }
           }
         }
       }

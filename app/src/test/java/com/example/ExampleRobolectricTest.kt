@@ -2667,6 +2667,163 @@ class ExampleRobolectricTest {
     org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     serverThread.join(1_500L)
   }
+
+  @Test
+  fun `hardware volume keys, live TV volume telemetry, URL casting, and Share to TV intent work end to end`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val certManager = CertificateManager(app)
+    val serverKeyStore = certManager.ensureClientIdentity()
+    val kmf =
+      javax.net.ssl.KeyManagerFactory.getInstance(
+        javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()
+      ).apply {
+        init(serverKeyStore, "yvtv_remote_keystore_pass".toCharArray())
+      }
+    val trustAll =
+      object : javax.net.ssl.X509TrustManager {
+        override fun checkClientTrusted(
+          chain: Array<out java.security.cert.X509Certificate>?,
+          authType: String?,
+        ) {}
+        override fun checkServerTrusted(
+          chain: Array<out java.security.cert.X509Certificate>?,
+          authType: String?,
+        ) {}
+        override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+      }
+    val serverSslContext =
+      javax.net.ssl.SSLContext.getInstance("TLS").apply {
+        init(kmf.keyManagers, arrayOf<javax.net.ssl.TrustManager>(trustAll), null)
+      }
+    val serverSocket =
+      (serverSslContext.serverSocketFactory.createServerSocket(0) as javax.net.ssl.SSLServerSocket)
+        .apply { needClientAuth = false }
+
+    val receivedMessages = java.util.concurrent.CopyOnWriteArrayList<com.example.proto.remote.RemoteMessage>()
+    val keepAliveLatch = java.util.concurrent.CountDownLatch(1)
+    val serverThread =
+      Thread {
+        try {
+          val client = serverSocket.accept() as javax.net.ssl.SSLSocket
+          client.startHandshake()
+          val cfg =
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteConfigure(
+                com.example.proto.remote.RemoteConfigure.newBuilder().setCode1(622).build()
+              )
+              .build()
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(client.outputStream, cfg)
+
+          // Push TV volume state telemetry (level 18 / 50, muted = true)
+          val volTelemetry =
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteSetVolumeLevel(
+                com.example.proto.remote.RemoteSetVolumeLevel.newBuilder()
+                  .setVolumeLevel(18)
+                  .setVolumeMax(50)
+                  .setVolumeMuted(true)
+                  .setPlayerModel("LivingRoomAudio")
+                  .build()
+              )
+              .build()
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(client.outputStream, volTelemetry)
+
+          val reader =
+            Thread {
+              try {
+                while (true) {
+                  val bytes = com.example.remote.protocol.DelimitedStreamHelper.readDelimitedBytes(client.inputStream) ?: break
+                  val msg = com.example.proto.remote.RemoteMessage.parseFrom(bytes)
+                  receivedMessages.add(msg)
+                }
+              } catch (_: Throwable) {
+              }
+            }.apply { start() }
+
+          keepAliveLatch.await(5, java.util.concurrent.TimeUnit.SECONDS)
+          client.close()
+          reader.join(500L)
+        } catch (_: Throwable) {
+        } finally {
+          try { serverSocket.close() } catch (_: Exception) {}
+        }
+      }.apply { start() }
+
+    fun pumpMainLooperUntil(timeoutMs: Long = 6_000L, condition: () -> Boolean): Boolean {
+      val mainLooperShadow = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+      val deadline = System.currentTimeMillis() + timeoutMs
+      while (System.currentTimeMillis() < deadline) {
+        mainLooperShadow.idle()
+        if (condition()) return true
+        Thread.sleep(25L)
+        mainLooperShadow.idleFor(java.time.Duration.ofMillis(25))
+      }
+      mainLooperShadow.idle()
+      return condition()
+    }
+
+    val viewModel = com.example.remote.ui.RemoteViewModel(app)
+    viewModel.connectManualIp("127.0.0.1", serverSocket.localPort, "Living Room TV")
+    assertTrue(
+      pumpMainLooperUntil {
+        viewModel.uiState.value.connectionStatus is com.example.remote.ui.ConnectionStatus.Connected &&
+          viewModel.uiState.value.tvVolumeState.isAvailable
+      },
+    )
+
+    // Verify live TV volume telemetry
+    val volState = viewModel.uiState.value.tvVolumeState
+    assertEquals(18, volState.level)
+    assertEquals(50, volState.max)
+    assertTrue(volState.isMuted)
+
+    // On Hub screen, hardware volume buttons stay with Android system
+    viewModel.openConnectionHub()
+    assertFalse(viewModel.handleHardwareVolumeKey(isVolumeUp = true))
+
+    // On Remote screen, hardware volume buttons control TV volume
+    viewModel.openRemoteScreen()
+    assertTrue(viewModel.handleHardwareVolumeKey(isVolumeUp = true))
+    assertTrue(
+      pumpMainLooperUntil {
+        receivedMessages.any {
+          it.hasRemoteKeyInject() &&
+            it.remoteKeyInject.keyCode == com.example.proto.remote.RemoteKeyCode.KEYCODE_VOLUME_UP
+        }
+      },
+    )
+
+    // Turning off hardware volume toggle yields back to Android system
+    viewModel.updateHardwareVolumeKeysEnabled(false)
+    assertFalse(viewModel.handleHardwareVolumeKey(isVolumeUp = false))
+
+    // Launch custom website/URL on TV (normalized to https://)
+    viewModel.launchUrlOnTv("imdb.com")
+    assertTrue(
+      pumpMainLooperUntil {
+        receivedMessages.any {
+          it.hasRemoteAppLinkLaunchRequest() &&
+            it.remoteAppLinkLaunchRequest.appLink == "https://imdb.com"
+        }
+      },
+    )
+
+    // Share-to-TV intent extracts link from shared text and sends it directly to TV
+    viewModel.handleIncomingShareText("Watch this awesome trailer https://youtu.be/dQw4w9WgXcQ right now")
+    assertTrue(
+      pumpMainLooperUntil {
+        receivedMessages.any {
+          it.hasRemoteAppLinkLaunchRequest() &&
+            it.remoteAppLinkLaunchRequest.appLink == "https://youtu.be/dQw4w9WgXcQ"
+        }
+      },
+    )
+
+    keepAliveLatch.countDown()
+    viewModel.disconnect()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    serverThread.join(1_500L)
+  }
 }
 
 

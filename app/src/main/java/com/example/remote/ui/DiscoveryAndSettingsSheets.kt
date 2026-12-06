@@ -1,14 +1,21 @@
 package com.example.remote.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -16,7 +23,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -138,13 +148,14 @@ fun ConnectionHubView(
       uiState.savedConnections.filter { it.profileId != uiState.activeProfileId }
     }
 
-  Box(
+  BoxWithConstraints(
     modifier = modifier.fillMaxSize(),
     contentAlignment = Alignment.TopCenter,
   ) {
+    val horizPad = if (maxWidth < 345.dp) 12.dp else if (maxWidth >= 680.dp) 24.dp else 20.dp
     LazyColumn(
-      modifier = Modifier.widthIn(max = 680.dp).fillMaxSize().testTag("hub_list"),
-      contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+      modifier = Modifier.widthIn(max = 720.dp).fillMaxSize().testTag("hub_list"),
+      contentPadding = PaddingValues(horizontal = horizPad, vertical = 16.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
       // Header Bar
@@ -231,6 +242,8 @@ fun ConnectionHubView(
       item {
         ConnectionStatusHeroCard(
           status = uiState.connectionStatus,
+          latencyMs = uiState.connectionLatencyMs,
+          isWifiConnected = uiState.isWifiConnected,
           onOpenRemote = onOpenRemote,
           onRetryConnection = { errorState ->
             errorState.targetIp?.let { ip ->
@@ -362,9 +375,11 @@ fun ConnectionHubView(
             profileName = uiState.profiles.firstOrNull { it.id == saved.profileId }?.name,
             isActiveConnection =
               (uiState.connectionStatus as? ConnectionStatus.Connected)?.ipAddress == saved.ipAddress,
+            isReachableOnline = saved.id in uiState.onlineSavedTvIds,
             onConnect = { onConnectSavedTv(saved) },
             onEdit = { onEditSavedTv(saved) },
             onDelete = { onDeleteSavedTv(saved) },
+            modifier = Modifier.animateItem(),
           )
         }
         if (otherProfileTvs.isNotEmpty()) {
@@ -382,9 +397,11 @@ fun ConnectionHubView(
               profileName = uiState.profiles.firstOrNull { it.id == saved.profileId }?.name,
               isActiveConnection =
                 (uiState.connectionStatus as? ConnectionStatus.Connected)?.ipAddress == saved.ipAddress,
+              isReachableOnline = saved.id in uiState.onlineSavedTvIds,
               onConnect = { onConnectSavedTv(saved) },
               onEdit = { onEditSavedTv(saved) },
               onDelete = { onDeleteSavedTv(saved) },
+              modifier = Modifier.animateItem(),
             )
           }
         }
@@ -586,6 +603,7 @@ fun ConnectionHubView(
             tv = tv,
             onConnect = { onConnectDiscoveredTv(tv) },
             onSave = { onSaveDiscoveredTv(tv) },
+            modifier = Modifier.animateItem(),
           )
         }
       }
@@ -864,6 +882,8 @@ private fun ActiveRadarStrip(modifier: Modifier = Modifier) {
 @Composable
 private fun ConnectionStatusHeroCard(
   status: ConnectionStatus,
+  latencyMs: Int?,
+  isWifiConnected: Boolean,
   onOpenRemote: () -> Unit,
   onRetryConnection: (ConnectionStatus.Error) -> Unit,
   onRepairConnection: (ConnectionStatus.Error) -> Unit,
@@ -882,167 +902,245 @@ private fun ConnectionStatusHeroCard(
       BorderStroke(
         width = 1.dp,
         color =
-          when (status) {
-            is ConnectionStatus.Connected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-            is ConnectionStatus.Error -> MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+          when {
+            status is ConnectionStatus.Connected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+            status is ConnectionStatus.Error || !isWifiConnected -> MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
             else -> MaterialTheme.colorScheme.outline
           },
       ),
-    modifier = Modifier.fillMaxWidth(),
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
   ) {
     Box(modifier = Modifier.background(gradient).padding(18.dp)) {
-      when (status) {
-        is ConnectionStatus.Connected -> {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
+      AnimatedContent(
+        targetState = status,
+        transitionSpec = {
+          fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+        },
+        contentKey = { state -> state::class },
+        label = "hero_status_transition",
+      ) { currentStatus ->
+        when (currentStatus) {
+          is ConnectionStatus.Connected -> {
+            val latencySuffix = if (latencyMs != null) " • ${latencyMs}ms" else ""
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+              val stackAction = maxWidth < 310.dp
+              if (stackAction) {
+                Column(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                  ) {
+                    Box(
+                      modifier =
+                        Modifier
+                          .size(40.dp)
+                          .clip(CircleShape)
+                          .background(MaterialTheme.colorScheme.primaryContainer),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      Icon(
+                        imageVector = Icons.Rounded.CastConnected,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                      )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        text = currentStatus.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                      Text(
+                        text = "TLS Connected • ${currentStatus.ipAddress}:${currentStatus.port}$latencySuffix",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                  }
+                  Button(
+                    onClick = onOpenRemote,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("hero_open_remote_button"),
+                  ) {
+                    Text("Open Remote", maxLines = 1, softWrap = false)
+                  }
+                }
+              } else {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f),
+                  ) {
+                    Box(
+                      modifier =
+                        Modifier
+                          .size(44.dp)
+                          .clip(CircleShape)
+                          .background(MaterialTheme.colorScheme.primaryContainer),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      Icon(
+                        imageVector = Icons.Rounded.CastConnected,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                      )
+                    }
+                    Column {
+                      Text(
+                        text = currentStatus.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                      Text(
+                        text = "TLS Connected • ${currentStatus.ipAddress}:${currentStatus.port}$latencySuffix",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                  }
+                  Button(
+                    onClick = onOpenRemote,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.height(48.dp).testTag("hero_open_remote_button"),
+                  ) {
+                    Text("Remote", maxLines = 1, softWrap = false)
+                  }
+                }
+              }
+            }
+          }
+
+          is ConnectionStatus.Connecting -> {
             Row(
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(12.dp),
-              modifier = Modifier.weight(1f),
+              horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(28.dp),
+                strokeWidth = 2.5.dp,
+                color = MaterialTheme.colorScheme.primary,
+              )
+              Column {
+                Text(
+                  text =
+                    if (currentStatus.isSilentAutoHeal) "Reconnecting to ${currentStatus.targetName}..."
+                    else "Connecting to ${currentStatus.targetName}...",
+                  style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                  text = "${currentStatus.ipAddress}:${currentStatus.port}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          }
+
+          is ConnectionStatus.Error -> {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+              Text(
+                text =
+                  if (!isWifiConnected) "Wi-Fi Disconnected"
+                  else if (currentStatus.isRapidDropLoop) "Auto-Retry Paused (Repeated Drops)"
+                  else "Connection Issue",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.error,
+              )
+              Text(
+                text =
+                  if (!isWifiConnected) "Connect your phone to the same Wi-Fi network as your Android TV."
+                  else currentStatus.diagnosticDetail ?: currentStatus.message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              if (currentStatus.targetIp != null) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  Button(
+                    onClick = { onRepairConnection(currentStatus) },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("hub_repair_connection_button"),
+                  ) {
+                    Text(
+                      text = "Re-pair TV",
+                      maxLines = 1,
+                      softWrap = false,
+                    )
+                  }
+                  OutlinedButton(
+                    onClick = { onRetryConnection(currentStatus) },
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("retry_connection_button"),
+                  ) {
+                    Text(
+                      text = "Retry",
+                      maxLines = 1,
+                      softWrap = false,
+                    )
+                  }
+                }
+              }
+            }
+          }
+
+          else -> {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
               Box(
                 modifier =
                   Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .background(
+                      if (isWifiConnected) MaterialTheme.colorScheme.surfaceContainerHighest
+                      else MaterialTheme.colorScheme.errorContainer
+                    ),
                 contentAlignment = Alignment.Center,
               ) {
                 Icon(
-                  imageVector = Icons.Rounded.CastConnected,
+                  imageVector = Icons.Rounded.Tv,
                   contentDescription = null,
-                  tint = MaterialTheme.colorScheme.primary,
+                  tint =
+                    if (isWifiConnected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.error,
                 )
               }
               Column {
                 Text(
-                  text = status.displayName,
+                  text = if (isWifiConnected) "Ready to Connect" else "Wi-Fi Disconnected",
                   style = MaterialTheme.typography.titleMedium,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                  text = "TLS Connected • ${status.ipAddress}:${status.port}",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.tertiary,
+                  text =
+                    if (isWifiConnected) "Select a saved TV for quick reconnect or scan your local Wi-Fi."
+                    else "Turn on Wi-Fi and join your TV's network for instant auto-reconnect.",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
               }
-            }
-            Button(
-              onClick = onOpenRemote,
-              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-              modifier = Modifier.testTag("hero_open_remote_button"),
-            ) {
-              Text("Remote", maxLines = 1, softWrap = false)
-            }
-          }
-        }
-
-        is ConnectionStatus.Connecting -> {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-          ) {
-            CircularProgressIndicator(
-              modifier = Modifier.size(28.dp),
-              strokeWidth = 2.5.dp,
-              color = MaterialTheme.colorScheme.primary,
-            )
-            Column {
-              Text(
-                text =
-                  if (status.isSilentAutoHeal) "Reconnecting to ${status.targetName}..."
-                  else "Connecting to ${status.targetName}...",
-                style = MaterialTheme.typography.titleMedium,
-              )
-              Text(
-                text = "${status.ipAddress}:${status.port}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-          }
-        }
-
-        is ConnectionStatus.Error -> {
-          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-              text =
-                if (status.isRapidDropLoop) "Auto-Retry Paused (Repeated Drops)"
-                else "Connection Issue",
-              style = MaterialTheme.typography.titleMedium,
-              color = MaterialTheme.colorScheme.error,
-            )
-            Text(
-              text = status.diagnosticDetail ?: status.message,
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (status.targetIp != null) {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-              ) {
-                Button(
-                  onClick = { onRepairConnection(status) },
-                  contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                  modifier = Modifier.weight(1f).height(48.dp).testTag("hub_repair_connection_button"),
-                ) {
-                  Text(
-                    text = "Re-pair TV",
-                    maxLines = 1,
-                    softWrap = false,
-                  )
-                }
-                OutlinedButton(
-                  onClick = { onRetryConnection(status) },
-                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                  contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                  modifier = Modifier.weight(1f).height(48.dp).testTag("retry_connection_button"),
-                ) {
-                  Text(
-                    text = "Retry",
-                    maxLines = 1,
-                    softWrap = false,
-                  )
-                }
-              }
-            }
-          }
-        }
-
-        else -> {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-          ) {
-            Box(
-              modifier =
-                Modifier
-                  .size(44.dp)
-                  .clip(CircleShape)
-                  .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Tv,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-              )
-            }
-            Column {
-              Text(
-                text = "Ready to Connect",
-                style = MaterialTheme.typography.titleMedium,
-              )
-              Text(
-                text = "Select a saved TV for quick reconnect or scan your local Wi-Fi.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
             }
           }
         }
@@ -1056,9 +1154,11 @@ private fun SavedTvCard(
   savedTv: SavedTvConnection,
   profileName: String?,
   isActiveConnection: Boolean,
+  isReachableOnline: Boolean,
   onConnect: () -> Unit,
   onEdit: () -> Unit,
   onDelete: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   Surface(
     color = MaterialTheme.colorScheme.surface,
@@ -1071,71 +1171,95 @@ private fun SavedTvCard(
           else MaterialTheme.colorScheme.outlineVariant,
       ),
     modifier =
-      Modifier
+      modifier
         .fillMaxWidth()
         .clip(RoundedCornerShape(16.dp))
         .clickable(onClick = onConnect)
         .testTag("saved_tv_card_${savedTv.id}"),
   ) {
-    Row(
-      modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Box(
-        modifier =
-          Modifier
-            .size(42.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-              if (isActiveConnection) MaterialTheme.colorScheme.primaryContainer
-              else MaterialTheme.colorScheme.surfaceVariant
-            ),
-        contentAlignment = Alignment.Center,
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+      val narrowCard = maxWidth < 340.dp
+      Row(
+        modifier = Modifier.padding(horizontal = if (narrowCard) 12.dp else 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        Icon(
-          imageVector = Icons.Rounded.Tv,
-          contentDescription = null,
-          tint =
-            if (isActiveConnection) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurface,
-        )
-      }
-      Spacer(Modifier.width(14.dp))
-      Column(modifier = Modifier.weight(1f)) {
-        Text(
-          text = savedTv.customName,
-          style = MaterialTheme.typography.titleMedium,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-          text = "${savedTv.ipAddress}:${savedTv.port}" +
-            (if (!profileName.isNullOrBlank()) " • $profileName" else ""),
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
-      IconButton(
-        onClick = onEdit,
-        modifier = Modifier.size(48.dp).testTag("edit_saved_tv_${savedTv.id}"),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.Edit,
-          contentDescription = "Edit ${savedTv.customName}",
-          tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      }
-      IconButton(
-        onClick = onDelete,
-        modifier = Modifier.size(48.dp).testTag("delete_saved_tv_${savedTv.id}"),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.DeleteOutline,
-          contentDescription = "Delete ${savedTv.customName}",
-          tint = MaterialTheme.colorScheme.error,
-        )
+        Box(
+          modifier =
+            Modifier
+              .size(if (narrowCard) 38.dp else 42.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .background(
+                if (isActiveConnection) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceVariant
+              ),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Tv,
+            contentDescription = null,
+            tint =
+              if (isActiveConnection) MaterialTheme.colorScheme.primary
+              else MaterialTheme.colorScheme.onSurface,
+          )
+        }
+        Spacer(Modifier.width(if (narrowCard) 10.dp else 14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(
+              text = savedTv.customName,
+              style = MaterialTheme.typography.titleMedium,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f, fill = false),
+            )
+            if (isReachableOnline && !isActiveConnection) {
+              Surface(
+                color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(999.dp),
+              ) {
+                Text(
+                  text = "Online",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.tertiary,
+                  maxLines = 1,
+                  softWrap = false,
+                  modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+              }
+            }
+          }
+          Text(
+            text = "${savedTv.ipAddress}:${savedTv.port}" +
+              (if (!profileName.isNullOrBlank()) " • $profileName" else ""),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        IconButton(
+          onClick = onEdit,
+          modifier = Modifier.size(48.dp).testTag("edit_saved_tv_${savedTv.id}"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Edit,
+            contentDescription = "Edit ${savedTv.customName}",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        IconButton(
+          onClick = onDelete,
+          modifier = Modifier.size(48.dp).testTag("delete_saved_tv_${savedTv.id}"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.DeleteOutline,
+            contentDescription = "Delete ${savedTv.customName}",
+            tint = MaterialTheme.colorScheme.error,
+          )
+        }
       }
     }
   }
@@ -1146,82 +1270,161 @@ private fun DiscoveredTvCard(
   tv: DiscoveredTv,
   onConnect: () -> Unit,
   onSave: () -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   Surface(
     color = MaterialTheme.colorScheme.surface,
     shape = RoundedCornerShape(16.dp),
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     modifier =
-      Modifier
+      modifier
         .fillMaxWidth()
         .clip(RoundedCornerShape(16.dp))
         .clickable(onClick = onConnect)
         .testTag("discovered_tv_card_${tv.ipAddress}"),
   ) {
-    Row(
-      modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Box(
-        modifier =
-          Modifier
-            .size(42.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-        contentAlignment = Alignment.Center,
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.Tv,
-          contentDescription = null,
-          tint = MaterialTheme.colorScheme.primary,
-        )
-      }
-      Spacer(Modifier.width(14.dp))
-      Column(modifier = Modifier.weight(1f)) {
-        Text(
-          text = tv.displayName,
-          style = MaterialTheme.typography.titleMedium,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-          text = "${tv.ipAddress}:${tv.port}",
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      }
-      IconButton(
-        onClick = onSave,
-        modifier = Modifier.size(48.dp).testTag("save_discovered_tv_${tv.ipAddress}"),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.BookmarkAdd,
-          contentDescription = "Name and save ${tv.displayName}",
-          tint = MaterialTheme.colorScheme.primary,
-        )
-      }
-      Spacer(Modifier.width(4.dp))
-      Button(
-        onClick = onConnect,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-        colors =
-          ButtonDefaults.buttonColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.primary,
-          ),
-        modifier = Modifier.testTag("connect_discovered_tv_${tv.ipAddress}"),
-      ) {
-        Text(
-          text = "Connect",
-          maxLines = 1,
-          softWrap = false,
-        )
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+      val stackActions = maxWidth < 345.dp
+      if (stackActions) {
+        Column(
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Box(
+              modifier =
+                Modifier
+                  .size(40.dp)
+                  .clip(RoundedCornerShape(12.dp))
+                  .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Tv,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+              )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = tv.displayName,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text = "${tv.ipAddress}:${tv.port}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            OutlinedButton(
+              onClick = onSave,
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+              modifier = Modifier.weight(1f).height(48.dp).testTag("save_discovered_tv_${tv.ipAddress}"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.BookmarkAdd,
+                contentDescription = "Name and save ${tv.displayName}",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(Modifier.width(4.dp))
+              Text("Save", maxLines = 1, softWrap = false)
+            }
+            Button(
+              onClick = onConnect,
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+              colors =
+                ButtonDefaults.buttonColors(
+                  containerColor = MaterialTheme.colorScheme.primaryContainer,
+                  contentColor = MaterialTheme.colorScheme.primary,
+                ),
+              modifier = Modifier.weight(1.2f).height(48.dp).testTag("connect_discovered_tv_${tv.ipAddress}"),
+            ) {
+              Text("Connect", maxLines = 1, softWrap = false)
+            }
+          }
+        }
+      } else {
+        Row(
+          modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(
+            modifier =
+              Modifier
+                .size(42.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Tv,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+            )
+          }
+          Spacer(Modifier.width(14.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = tv.displayName,
+              style = MaterialTheme.typography.titleMedium,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = "${tv.ipAddress}:${tv.port}",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          IconButton(
+            onClick = onSave,
+            modifier = Modifier.size(48.dp).testTag("save_discovered_tv_${tv.ipAddress}"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.BookmarkAdd,
+              contentDescription = "Name and save ${tv.displayName}",
+              tint = MaterialTheme.colorScheme.primary,
+            )
+          }
+          Spacer(Modifier.width(4.dp))
+          Button(
+            onClick = onConnect,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            colors =
+              ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.primary,
+              ),
+            modifier = Modifier.height(48.dp).testTag("connect_discovered_tv_${tv.ipAddress}"),
+          ) {
+            Text(
+              text = "Connect",
+              maxLines = 1,
+              softWrap = false,
+            )
+          }
+        }
       }
     }
   }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsModalSheet(
   uiState: RemoteUiState,
@@ -1353,9 +1556,10 @@ fun SettingsModalSheet(
               style = MaterialTheme.typography.labelMedium,
               color = MaterialTheme.colorScheme.primary,
             )
-            Row(
+            FlowRow(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
               AppThemeMode.entries.forEach { mode ->
                 val selected = uiState.uiPreferences.themeMode == mode
@@ -1395,7 +1599,7 @@ fun SettingsModalSheet(
                       borderColor = MaterialTheme.colorScheme.outline,
                       selectedBorderColor = MaterialTheme.colorScheme.primary,
                     ),
-                  modifier = Modifier.weight(1f).testTag("settings_theme_mode_${mode.storageKey}"),
+                  modifier = Modifier.testTag("settings_theme_mode_${mode.storageKey}"),
                 )
               }
             }

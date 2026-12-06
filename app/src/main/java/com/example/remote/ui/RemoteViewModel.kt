@@ -36,6 +36,7 @@ import com.example.remote.protocol.PairingClient
 import com.example.remote.protocol.RemoteControlClient
 import com.example.remote.protocol.TvImeState
 import com.example.remote.protocol.TvVolumeState
+import com.example.remote.protocol.WifiNetworkBinder
 import com.example.remote.update.AppReleaseInfo
 import com.example.remote.update.AppUpdateManager
 import com.example.remote.update.UpdateCheckJobService
@@ -48,6 +49,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -153,6 +157,9 @@ data class RemoteUiState(
   val updateStatusMessage: String? = null,
   val detectedTvShortcuts: List<TvAppShortcut> = emptyList(),
   val verifiedOnTvShortcutIds: Set<String> = emptySet(),
+  val connectionLatencyMs: Int? = null,
+  val onlineSavedTvIds: Set<String> = emptySet(),
+  val isWifiConnected: Boolean = true,
 )
 
 class RemoteViewModel(application: Application) : AndroidViewModel(application) {
@@ -187,9 +194,11 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   private var activeHeldKey: RemoteKeyCode? = null
   private var autoReconnectJob: Job? = null
   private var connectionStabilityJob: Job? = null
+  private var reachabilityProbeJob: Job? = null
   private var ottLaunchJob: Job? = null
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
   private var hasSeenInitialNetworkCallback = false
+  private var sawWifiLost = false
   private var detectedTvAppsCache: List<DetectedTvApp> = emptyList()
   private var dismissedAutoSyncIds: Set<String> = emptySet()
   private var pairedCredentialHosts: Set<String> = emptySet()
@@ -223,17 +232,28 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     )
 
   init {
+    WifiNetworkBinder.ensureInitialized(application)
     runCatching { loadStoredState() }
     observeSslCredentials()
     observeDiscovery()
     observeRemoteSession()
+    observeConnectionLatency()
     observeTvImeState()
     observeTvVolumeState()
     observeDetectedTvApps()
     observeVoiceSessionRequests()
     registerNetworkCallback()
+    probeSavedTvsReachability()
     attemptAutoReconnectIfEnabled()
     syncAndCheckUpdatesOnStartup()
+  }
+
+  private fun observeConnectionLatency() {
+    viewModelScope.launch(safeCoroutineHandler) {
+      remoteClient.connectionLatencyMs.collect { latencyMs ->
+        _uiState.update { it.copy(connectionLatencyMs = latencyMs) }
+      }
+    }
   }
 
   private fun observeSslCredentials() {
@@ -422,6 +442,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     viewModelScope.launch(safeCoroutineHandler) {
       discoveryManager.discoveredTvs.collect { list ->
         _uiState.update { it.copy(discoveredTvs = list) }
+        refreshOnlineSavedTvIds(list)
         if (list.isNotEmpty()) {
           refreshSavedTvIpsFromDiscovery(list)
         }
@@ -439,10 +460,11 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  private fun refreshSavedTvIpsFromDiscovery(discovered: List<DiscoveredTv>) {
+  internal fun refreshSavedTvIpsFromDiscovery(discovered: List<DiscoveredTv>) {
     val currentSaved = _uiState.value.savedConnections
     if (currentSaved.isEmpty()) return
     var anyChanged = false
+    var activeTargetMigrated = false
     val ipMigrations = mutableListOf<Triple<String, String, Int>>()
     val updatedSaved =
       currentSaved.map { saved ->
@@ -457,10 +479,12 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
           if (lastActiveTarget?.deviceName?.equals(saved.deviceName, ignoreCase = true) == true) {
             lastActiveTarget =
               lastActiveTarget?.copy(ipAddress = match.ipAddress, controlPort = match.port)
+            activeTargetMigrated = true
           }
           if (pendingTarget?.deviceName?.equals(saved.deviceName, ignoreCase = true) == true) {
             pendingTarget =
               pendingTarget?.copy(ipAddress = match.ipAddress, controlPort = match.port)
+            activeTargetMigrated = true
           }
           saved.copy(ipAddress = match.ipAddress, port = match.port)
         } else {
@@ -474,6 +498,29 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       ipMigrations.forEach { (oldIp, newIp, newPort) ->
         runCatching { sslCredentialsStore.updatePairedHostAddress(oldIp, newIp, newPort) }
       }
+    }
+    refreshOnlineSavedTvIds(discovered)
+
+    val target = lastActiveTarget ?: pendingTarget
+    val state = _uiState.value
+    if (
+      activeTargetMigrated &&
+      target != null &&
+      !userManuallyDisconnected &&
+      isAppInForeground &&
+      state.settings.autoReconnectEnabled &&
+      state.connectionStatus !is ConnectionStatus.Connected &&
+      state.connectionStatus !is ConnectionStatus.Pairing
+    ) {
+      autoReconnectPaused = false
+      unexpectedDisconnectRetryCount = 0
+      rapidDropCount = 0
+      scheduleSilentReconnect(
+        target = target,
+        delayMs = 0L,
+        forceRestart = true,
+        forceReconnectEvenIfOpen = true,
+      )
     }
   }
 
@@ -781,26 +828,48 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       val callback =
         object : ConnectivityManager.NetworkCallback() {
           override fun onAvailable(network: Network) {
+            val recoveredFromLoss = sawWifiLost
+            sawWifiLost = false
+            _uiState.update { it.copy(isWifiConnected = true) }
+            probeSavedTvsReachability()
             if (!hasSeenInitialNetworkCallback) {
               hasSeenInitialNetworkCallback = true
               return
             }
-            viewModelScope.launch {
-              if (!isAppInForeground || userManuallyDisconnected || autoReconnectPaused) return@launch
+            viewModelScope.launch(safeCoroutineHandler) {
+              if (!isAppInForeground || userManuallyDisconnected) return@launch
               val state = _uiState.value
               if (!state.settings.autoReconnectEnabled) return@launch
               if (state.connectionStatus is ConnectionStatus.Pairing) return@launch
-              if (state.connectionStatus is ConnectionStatus.Connecting) return@launch
-              if (autoReconnectJob?.isActive == true) return@launch
+              if (recoveredFromLoss) {
+                autoReconnectPaused = false
+                unexpectedDisconnectRetryCount = 0
+                rapidDropCount = 0
+              } else if (autoReconnectPaused) {
+                return@launch
+              }
               val target = lastActiveTarget ?: pendingTarget ?: resolveLastSavedTarget(state) ?: return@launch
               if (!remoteClient.isConnectionHealthy() || remoteClient.isStale(WAKE_STALE_SILENCE_MS)) {
                 scheduleSilentReconnect(
                   target = target,
-                  delayMs = 250L,
-                  forceRestart = false,
+                  delayMs = 150L,
+                  forceRestart = recoveredFromLoss,
                   forceReconnectEvenIfOpen = true,
                 )
               }
+            }
+          }
+
+          override fun onLost(network: Network) {
+            val stillHasWifi = WifiNetworkBinder.findActiveWifiNetwork(getApplication()) != null
+            if (!stillHasWifi) {
+              sawWifiLost = true
+            }
+            _uiState.update { state ->
+              state.copy(
+                isWifiConnected = stillHasWifi,
+                onlineSavedTvIds = if (stillHasWifi) state.onlineSavedTvIds else emptySet(),
+              )
             }
           }
         }
@@ -809,6 +878,66 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     } catch (_: Throwable) {
       // Safe fallback in restricted/test environments
     }
+  }
+
+  private fun refreshOnlineSavedTvIds(discovered: List<DiscoveredTv> = _uiState.value.discoveredTvs) {
+    val state = _uiState.value
+    val connectedIp = (state.connectionStatus as? ConnectionStatus.Connected)?.ipAddress
+    val discoveredIps = discovered.map { it.ipAddress }.toSet()
+    val discoveredNames = discovered.map { it.displayName.lowercase() }.toSet()
+    val onlineIds =
+      state.savedConnections
+        .filter { saved ->
+          (connectedIp != null && saved.ipAddress == connectedIp && remoteClient.isConnectionHealthy()) ||
+            saved.ipAddress in discoveredIps ||
+            saved.deviceName.lowercase() in discoveredNames
+        }
+        .map { it.id }
+        .toSet()
+    _uiState.update { current ->
+      current.copy(onlineSavedTvIds = current.onlineSavedTvIds + onlineIds)
+    }
+  }
+
+  fun probeSavedTvsReachability() {
+    val savedSnapshot = _uiState.value.savedConnections
+    if (savedSnapshot.isEmpty()) {
+      _uiState.update { it.copy(onlineSavedTvIds = emptySet()) }
+      return
+    }
+    reachabilityProbeJob?.cancel()
+    reachabilityProbeJob =
+      viewModelScope.launch(safeCoroutineHandler) {
+        val state = _uiState.value
+        val connectedIp = (state.connectionStatus as? ConnectionStatus.Connected)?.ipAddress
+        val discoveredIps = state.discoveredTvs.map { it.ipAddress }.toSet()
+        val reachableIds =
+          withContext(Dispatchers.IO) {
+            coroutineScope {
+              savedSnapshot
+                .map { saved ->
+                  async {
+                    val reachable =
+                      (connectedIp != null && connectedIp == saved.ipAddress && remoteClient.isConnectionHealthy()) ||
+                        saved.ipAddress in discoveredIps ||
+                        runCatching {
+                          val host = saved.ipAddress.trim()
+                          if (host.isEmpty() || host == "127.0.0.1" || host == "localhost") {
+                            false
+                          } else {
+                            java.net.InetAddress.getByName(host).isReachable(LAN_REACHABILITY_PROBE_TIMEOUT_MS)
+                          }
+                        }.getOrDefault(false)
+                    if (reachable) saved.id else null
+                  }
+                }
+                .awaitAll()
+                .filterNotNull()
+                .toSet()
+            }
+          }
+        _uiState.update { it.copy(onlineSavedTvIds = reachableIds) }
+      }
   }
 
   private fun attemptAutoReconnectIfEnabled() {
@@ -840,6 +969,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       if (backgroundedAtMs > 0L) (System.currentTimeMillis() - backgroundedAtMs).coerceAtLeast(0L)
       else 0L
     backgroundedAtMs = 0L
+    probeSavedTvsReachability()
 
     val state = _uiState.value
     if (userManuallyDisconnected || autoReconnectPaused) return
@@ -948,6 +1078,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
   fun startDiscoveryScan() {
     discoveryManager.startScan()
+    probeSavedTvsReachability()
   }
 
   fun stopDiscoveryScan() {
@@ -2484,6 +2615,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     releaseHeldKeyIfNeeded()
     tvVoiceAudioStreamer.stopStreaming()
     ottLaunchJob?.cancel()
+    reachabilityProbeJob?.cancel()
     connectionStabilityJob?.cancel()
     autoReconnectJob?.cancel()
     try {
@@ -2509,6 +2641,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     private const val MAX_AUTO_RECONNECT_ATTEMPTS = 6
     private val AUTO_RECONNECT_BACKOFF_MS = longArrayOf(500L, 1_000L, 2_000L, 4_000L, 8_000L, 10_000L)
     private const val RECONNECT_BEFORE_RETRY_TIMEOUT_MS = 3_500L
+    private const val LAN_REACHABILITY_PROBE_TIMEOUT_MS = 450
     internal const val BACKGROUND_PROACTIVE_RECONNECT_MS = 2_000L
     internal const val WAKE_STALE_SILENCE_MS = 6_000L
   }

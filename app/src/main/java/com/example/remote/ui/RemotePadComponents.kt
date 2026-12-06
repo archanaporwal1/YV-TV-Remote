@@ -19,6 +19,7 @@ import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -74,6 +75,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -265,14 +267,14 @@ fun ClassicDPadPod(
   targetSize: Dp = Dp.Unspecified,
 ) {
   val podSize =
-    if (targetSize.isSpecified) targetSize.coerceIn(168.dp, 288.dp)
+    if (targetSize.isSpecified) targetSize.coerceIn(140.dp, 310.dp)
     else if (compact) 212.dp else 248.dp
   val ringSize = podSize * 0.92f
   val padInset = podSize * 0.052f
   val armLength = podSize * 0.315f
   val armBreadth = (podSize * 0.228f).coerceAtLeast(48.dp)
   val centerSize = podSize * 0.336f
-  val arrowSize = (podSize * 0.132f).coerceIn(24.dp, 36.dp)
+  val arrowSize = (podSize * 0.132f).coerceIn(22.dp, 38.dp)
 
   val glowColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
   val spokeColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
@@ -423,9 +425,11 @@ fun ClassicDPadPod(
     ) {
       Text(
         text = "OK",
-        style = MaterialTheme.typography.titleMedium,
+        style = if (podSize < 176.dp) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.Bold,
         color = MaterialTheme.colorScheme.primary,
+        maxLines = 1,
+        softWrap = false,
       )
     }
   }
@@ -442,20 +446,54 @@ fun TouchpadSurfacePod(
 ) {
   val thresholdPx = with(LocalDensity.current) { 42.dp.toPx() }
   var lastGestureLabel by remember { mutableStateOf("Tap OK • Double-Tap Back • Swipe Nav") }
+  var isFingerDown by remember { mutableStateOf(false) }
+  var activeFingerOffset by remember { mutableStateOf<Offset?>(null) }
+  var lastFingerOffset by remember { mutableStateOf<Offset?>(null) }
   val primaryCyan = MaterialTheme.colorScheme.primary
   val padHeight =
-    if (targetHeight.isSpecified) targetHeight.coerceIn(168.dp, 288.dp)
+    if (targetHeight.isSpecified) targetHeight.coerceIn(140.dp, 310.dp)
     else if (compact) 212.dp else 248.dp
+
+  val haloStrength by
+    animateFloatAsState(
+      targetValue = if (isFingerDown) 1f else 0f,
+      animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+      label = "touchpad_halo_strength",
+    )
+  val borderColor by
+    animateColorAsState(
+      targetValue =
+        if (isFingerDown) primaryCyan.copy(alpha = 0.85f)
+        else primaryCyan.copy(alpha = 0.42f),
+      animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+      label = "touchpad_border_color",
+    )
 
   Surface(
     shape = RoundedCornerShape(28.dp),
     color = MaterialTheme.colorScheme.surface,
-    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+    border = BorderStroke(1.5.dp, borderColor),
     modifier =
       modifier
         .fillMaxWidth()
         .height(padHeight)
         .testTag("touchpad_surface")
+        .pointerInput(Unit) {
+          awaitPointerEventScope {
+            while (true) {
+              val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+              val pressedChange = event.changes.firstOrNull { it.pressed }
+              if (pressedChange != null) {
+                isFingerDown = true
+                activeFingerOffset = pressedChange.position
+                lastFingerOffset = pressedChange.position
+              } else {
+                isFingerDown = false
+                activeFingerOffset = null
+              }
+            }
+          }
+        }
         .pointerInput(Unit) {
           detectTapGestures(
             onTap = {
@@ -518,6 +556,24 @@ fun TouchpadSurfacePod(
                   radius = size.maxDimension * 0.55f,
                 )
             )
+            val touchCenter = activeFingerOffset ?: lastFingerOffset
+            if (touchCenter != null && haloStrength > 0.01f) {
+              drawCircle(
+                brush =
+                  Brush.radialGradient(
+                    colors =
+                      listOf(
+                        primaryCyan.copy(alpha = 0.28f * haloStrength),
+                        primaryCyan.copy(alpha = 0.08f * haloStrength),
+                        Color.Transparent,
+                      ),
+                    center = touchCenter,
+                    radius = size.minDimension * (0.34f + 0.14f * haloStrength),
+                  ),
+                center = touchCenter,
+                radius = size.minDimension * (0.34f + 0.14f * haloStrength),
+              )
+            }
           },
       contentAlignment = Alignment.Center,
     ) {
@@ -529,12 +585,14 @@ fun TouchpadSurfacePod(
           imageVector = Icons.Rounded.TouchApp,
           contentDescription = "Touchpad",
           tint = MaterialTheme.colorScheme.primary,
-          modifier = Modifier.size(34.dp),
+          modifier = Modifier.size(34.dp).scale(1f + 0.08f * haloStrength),
         )
         Text(
           text = lastGestureLabel,
           style = MaterialTheme.typography.titleSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          color =
+            if (isFingerDown) MaterialTheme.colorScheme.onSurface
+            else MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
     }
@@ -551,63 +609,85 @@ fun PrimaryNavigationRow(
   targetButtonHeight: Dp = Dp.Unspecified,
 ) {
   val btnHeight =
-    if (targetButtonHeight.isSpecified) targetButtonHeight.coerceIn(48.dp, 64.dp)
+    if (targetButtonHeight.isSpecified) targetButtonHeight.coerceIn(48.dp, 68.dp)
     else if (compact) 50.dp else 56.dp
-  Row(
-    modifier = modifier.fillMaxWidth(),
-    horizontalArrangement = Arrangement.spacedBy(10.dp),
-  ) {
-    NavActionButton(
-      icon = Icons.AutoMirrored.Rounded.ArrowBack,
-      label = "Back",
-      testTag = "btn_back",
-      onClick = { onKey(RemoteKeyCode.KEYCODE_BACK, FeedbackCue.BACK_HOME) },
-      onHoldStart = { onKeyHoldStart(RemoteKeyCode.KEYCODE_BACK, FeedbackCue.BACK_HOME) },
-      onHoldEnd = { onKeyHoldEnd(RemoteKeyCode.KEYCODE_BACK) },
-      modifier = Modifier.weight(1f).height(btnHeight),
-    )
-    NavActionButton(
-      icon = Icons.Rounded.Home,
-      label = "Home",
-      testTag = "btn_home",
-      onClick = { onKey(RemoteKeyCode.KEYCODE_HOME, FeedbackCue.BACK_HOME) },
-      onHoldStart = { onKeyHoldStart(RemoteKeyCode.KEYCODE_HOME, FeedbackCue.BACK_HOME) },
-      onHoldEnd = { onKeyHoldEnd(RemoteKeyCode.KEYCODE_HOME) },
-      modifier = Modifier.weight(1f).height(btnHeight),
-    )
-    NavActionButton(
-      icon = Icons.Rounded.Menu,
-      label = "Menu",
-      testTag = "btn_menu",
-      onClick = { onKey(RemoteKeyCode.KEYCODE_MENU, FeedbackCue.NAV_TICK) },
-      onHoldStart = { onKeyHoldStart(RemoteKeyCode.KEYCODE_MENU, FeedbackCue.NAV_TICK) },
-      onHoldEnd = { onKeyHoldEnd(RemoteKeyCode.KEYCODE_MENU) },
-      modifier = Modifier.weight(1f).height(btnHeight),
-    )
-    TactileKeyButton(
-      onClick = { onKey(RemoteKeyCode.KEYCODE_TV_INPUT, FeedbackCue.NAV_TICK) },
-      onHoldStart = { onKeyHoldStart(RemoteKeyCode.KEYCODE_TV_INPUT, FeedbackCue.NAV_TICK) },
-      onHoldEnd = { onKeyHoldEnd(RemoteKeyCode.KEYCODE_TV_INPUT) },
-      contentDescription = "Input",
-      shape = RoundedCornerShape(16.dp),
-      modifier = Modifier.weight(1f).height(btnHeight).testTag("btn_input"),
+  BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+    val isUltraNarrow = maxWidth < 330.dp
+    val rowSpacing =
+      when {
+        isUltraNarrow -> 6.dp
+        maxWidth > 500.dp -> 14.dp
+        else -> 10.dp
+      }
+    val iconSize =
+      when {
+        btnHeight >= 60.dp -> 22.dp
+        isUltraNarrow -> 18.dp
+        else -> 20.dp
+      }
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(rowSpacing),
     ) {
-      Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+      NavActionButton(
+        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+        label = "Back",
+        testTag = "btn_back",
+        iconSize = iconSize,
+        narrowLabel = isUltraNarrow,
+        onClick = { onKey(RemoteKeyCode.KEYCODE_BACK, FeedbackCue.BACK_HOME) },
+        onHoldStart = { onKeyHoldStart(RemoteKeyCode.KEYCODE_BACK, FeedbackCue.BACK_HOME) },
+        onHoldEnd = { onKeyHoldEnd(RemoteKeyCode.KEYCODE_BACK) },
+        modifier = Modifier.weight(1f).height(btnHeight),
+      )
+      NavActionButton(
+        icon = Icons.Rounded.Home,
+        label = "Home",
+        testTag = "btn_home",
+        iconSize = iconSize,
+        narrowLabel = isUltraNarrow,
+        onClick = { onKey(RemoteKeyCode.KEYCODE_HOME, FeedbackCue.BACK_HOME) },
+        onHoldStart = { onKeyHoldStart(RemoteKeyCode.KEYCODE_HOME, FeedbackCue.BACK_HOME) },
+        onHoldEnd = { onKeyHoldEnd(RemoteKeyCode.KEYCODE_HOME) },
+        modifier = Modifier.weight(1f).height(btnHeight),
+      )
+      NavActionButton(
+        icon = Icons.Rounded.Menu,
+        label = "Menu",
+        testTag = "btn_menu",
+        iconSize = iconSize,
+        narrowLabel = isUltraNarrow,
+        onClick = { onKey(RemoteKeyCode.KEYCODE_MENU, FeedbackCue.NAV_TICK) },
+        onHoldStart = { onKeyHoldStart(RemoteKeyCode.KEYCODE_MENU, FeedbackCue.NAV_TICK) },
+        onHoldEnd = { onKeyHoldEnd(RemoteKeyCode.KEYCODE_MENU) },
+        modifier = Modifier.weight(1f).height(btnHeight),
+      )
+      TactileKeyButton(
+        onClick = { onKey(RemoteKeyCode.KEYCODE_TV_INPUT, FeedbackCue.NAV_TICK) },
+        onHoldStart = { onKeyHoldStart(RemoteKeyCode.KEYCODE_TV_INPUT, FeedbackCue.NAV_TICK) },
+        onHoldEnd = { onKeyHoldEnd(RemoteKeyCode.KEYCODE_TV_INPUT) },
+        contentDescription = "Input",
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.weight(1f).height(btnHeight).testTag("btn_input"),
       ) {
-        TvInputSourceGlyph(
-          tint = MaterialTheme.colorScheme.onSurface,
-          modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-          text = "Input",
-          style = MaterialTheme.typography.labelMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          maxLines = 1,
-          softWrap = false,
-        )
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.Center,
+          modifier = Modifier.padding(horizontal = 4.dp),
+        ) {
+          TvInputSourceGlyph(
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(iconSize),
+          )
+          Spacer(Modifier.height(2.dp))
+          Text(
+            text = "Input",
+            style = if (isUltraNarrow) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
       }
     }
   }
@@ -618,6 +698,8 @@ private fun NavActionButton(
   icon: ImageVector,
   label: String,
   testTag: String,
+  iconSize: Dp = 20.dp,
+  narrowLabel: Boolean = false,
   onClick: () -> Unit,
   onHoldStart: (() -> Unit)? = null,
   onHoldEnd: (() -> Unit)? = null,
@@ -634,20 +716,21 @@ private fun NavActionButton(
     Column(
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.Center,
+      modifier = Modifier.padding(horizontal = 4.dp),
     ) {
       Icon(
         imageVector = icon,
         contentDescription = label,
         tint = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.size(20.dp),
+        modifier = Modifier.size(iconSize),
       )
       Spacer(Modifier.height(2.dp))
       Text(
         text = label,
-        style = MaterialTheme.typography.labelMedium,
+        style = if (narrowLabel) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,
-        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
       )
     }
   }
@@ -667,9 +750,10 @@ fun VolumeAndChannelPod(
   targetConsoleHeight: Dp = Dp.Unspecified,
 ) {
   val consoleHeight =
-    if (targetConsoleHeight.isSpecified) targetConsoleHeight.coerceIn(152.dp, 184.dp)
+    if (targetConsoleHeight.isSpecified) targetConsoleHeight.coerceIn(146.dp, 204.dp)
     else if (compact) 154.dp else 166.dp
-  val centerButtonHeight = ((consoleHeight - 10.dp) / 3f).coerceAtLeast(48.dp)
+  val centerGap = if (consoleHeight <= 152.dp) 4.dp else 6.dp
+  val centerButtonHeight = ((consoleHeight - centerGap * 2) / 3f).coerceAtLeast(46.dp)
   val volDownInteraction = remember { MutableInteractionSource() }
   val volUpInteraction = remember { MutableInteractionSource() }
   val chDownInteraction = remember { MutableInteractionSource() }
@@ -688,11 +772,24 @@ fun VolumeAndChannelPod(
       }
     }
 
-  Row(
-    modifier = modifier.fillMaxWidth().height(consoleHeight),
-    horizontalArrangement = Arrangement.spacedBy(12.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
+  BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+    val isNarrowConsole = maxWidth < 340.dp
+    val podGap =
+      when {
+        isNarrowConsole -> 8.dp
+        maxWidth > 500.dp -> 16.dp
+        else -> 12.dp
+      }
+    val centerWeight = if (isNarrowConsole) 1.24f else 1.08f
+    val centerInnerPad = if (isNarrowConsole) 5.dp else 8.dp
+    val centerInnerGap = if (isNarrowConsole) 4.dp else 6.dp
+    val centerIconSize = if (isNarrowConsole) 16.dp else 19.dp
+
+    Row(
+      modifier = Modifier.fillMaxWidth().height(consoleHeight),
+      horizontalArrangement = Arrangement.spacedBy(podGap),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
     // Left Sculpted Vertical Volume Rocker
     Surface(
       color = MaterialTheme.colorScheme.surfaceVariant,
@@ -789,7 +886,7 @@ fun VolumeAndChannelPod(
 
     // Center Quick-Action Stack: Voice Mic • Mute • TV Assistant
     Column(
-      modifier = Modifier.weight(1.05f).fillMaxSize(),
+      modifier = Modifier.weight(centerWeight).fillMaxSize(),
       verticalArrangement = Arrangement.SpaceBetween,
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -805,8 +902,8 @@ fun VolumeAndChannelPod(
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          modifier = Modifier.padding(horizontal = 8.dp),
+          horizontalArrangement = Arrangement.spacedBy(centerInnerGap),
+          modifier = Modifier.padding(horizontal = centerInnerPad),
         ) {
           Icon(
             imageVector = Icons.Rounded.Mic,
@@ -814,17 +911,17 @@ fun VolumeAndChannelPod(
             tint =
               if (isListening) MaterialTheme.colorScheme.onPrimary
               else MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(19.dp),
+            modifier = Modifier.size(centerIconSize),
           )
           Text(
             text = if (isListening) "Listening" else "Voice",
-            style = MaterialTheme.typography.labelLarge,
+            style = if (isNarrowConsole) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
             color =
               if (isListening) MaterialTheme.colorScheme.onPrimary
               else MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
-            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
           )
         }
       }
@@ -843,8 +940,8 @@ fun VolumeAndChannelPod(
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          modifier = Modifier.padding(horizontal = 8.dp),
+          horizontalArrangement = Arrangement.spacedBy(centerInnerGap),
+          modifier = Modifier.padding(horizontal = centerInnerPad),
         ) {
           Icon(
             imageVector = Icons.AutoMirrored.Rounded.VolumeOff,
@@ -852,17 +949,17 @@ fun VolumeAndChannelPod(
             tint =
               if (volumeState.isMuted) MaterialTheme.colorScheme.error
               else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(19.dp),
+            modifier = Modifier.size(centerIconSize),
           )
           Text(
             text = if (volumeState.isMuted) "Unmute" else "Mute",
-            style = MaterialTheme.typography.labelLarge,
+            style = if (isNarrowConsole) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
             fontWeight = if (volumeState.isMuted) FontWeight.Bold else FontWeight.Medium,
             color =
               if (volumeState.isMuted) MaterialTheme.colorScheme.error
               else MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
-            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
           )
         }
       }
@@ -877,22 +974,22 @@ fun VolumeAndChannelPod(
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          modifier = Modifier.padding(horizontal = 8.dp),
+          horizontalArrangement = Arrangement.spacedBy(centerInnerGap),
+          modifier = Modifier.padding(horizontal = centerInnerPad),
         ) {
           Icon(
             imageVector = Icons.Rounded.Tv,
             contentDescription = "TV Assistant",
             tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(centerIconSize),
           )
           Text(
             text = "Assistant",
-            style = MaterialTheme.typography.labelMedium,
+            style = if (isNarrowConsole) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
-            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
           )
         }
       }
@@ -968,6 +1065,7 @@ fun VolumeAndChannelPod(
         }
       }
     }
+    }
   }
 }
 
@@ -981,49 +1079,65 @@ fun MediaTransportBar(
   targetBarHeight: Dp = Dp.Unspecified,
 ) {
   val barHeight =
-    if (targetBarHeight.isSpecified) targetBarHeight.coerceIn(48.dp, 60.dp)
+    if (targetBarHeight.isSpecified) targetBarHeight.coerceIn(48.dp, 64.dp)
     else if (compact) 48.dp else 52.dp
-  Row(
-    modifier = modifier.fillMaxWidth(),
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
-  ) {
-    val buttons =
-      listOf(
-        Triple(Icons.Rounded.SkipPrevious, "Previous", RemoteKeyCode.KEYCODE_MEDIA_PREVIOUS),
-        Triple(Icons.Rounded.FastRewind, "Rewind", RemoteKeyCode.KEYCODE_MEDIA_REWIND),
-        Triple(null, "Play Pause", RemoteKeyCode.KEYCODE_MEDIA_PLAY_PAUSE),
-        Triple(Icons.Rounded.FastForward, "Fast Forward", RemoteKeyCode.KEYCODE_MEDIA_FAST_FORWARD),
-        Triple(Icons.Rounded.SkipNext, "Next", RemoteKeyCode.KEYCODE_MEDIA_NEXT),
-      )
+  BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+    val isUltraNarrow = maxWidth < 330.dp
+    val mediaGap =
+      when {
+        isUltraNarrow -> 4.dp
+        maxWidth < 370.dp -> 6.dp
+        maxWidth > 500.dp -> 12.dp
+        else -> 8.dp
+      }
+    val iconSize = if (isUltraNarrow) 20.dp else if (barHeight >= 58.dp) 26.dp else 24.dp
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(mediaGap),
+    ) {
+      val buttons =
+        listOf(
+          Triple(Icons.Rounded.SkipPrevious, "Previous", RemoteKeyCode.KEYCODE_MEDIA_PREVIOUS),
+          Triple(Icons.Rounded.FastRewind, "Rewind", RemoteKeyCode.KEYCODE_MEDIA_REWIND),
+          Triple(null, "Play Pause", RemoteKeyCode.KEYCODE_MEDIA_PLAY_PAUSE),
+          Triple(Icons.Rounded.FastForward, "Fast Forward", RemoteKeyCode.KEYCODE_MEDIA_FAST_FORWARD),
+          Triple(Icons.Rounded.SkipNext, "Next", RemoteKeyCode.KEYCODE_MEDIA_NEXT),
+        )
 
-    buttons.forEachIndexed { index, (icon, label, keyCode) ->
-      val isPlayPause = index == 2
-      val cue = if (isPlayPause) FeedbackCue.CONFIRM_CHIME else FeedbackCue.NAV_TICK
-      TactileKeyButton(
-        onClick = { onKey(keyCode, cue) },
-        onHoldStart = if (isPlayPause) null else ({ onKeyHoldStart(keyCode, cue) }),
-        onHoldEnd = if (isPlayPause) null else ({ onKeyHoldEnd(keyCode) }),
-        contentDescription = label,
-        shape = RoundedCornerShape(16.dp),
-        containerColor =
-          if (isPlayPause) MaterialTheme.colorScheme.primaryContainer
-          else MaterialTheme.colorScheme.surfaceVariant,
-        borderColor =
-          if (isPlayPause) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-          else MaterialTheme.colorScheme.outlineVariant,
-        modifier = Modifier.weight(if (isPlayPause) 1.28f else 1f).height(barHeight).testTag("media_${keyCode.name.lowercase()}"),
-      ) {
-        if (icon == null) {
-          PlayPauseGlyph(
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(24.dp),
-          )
-        } else {
-          Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = MaterialTheme.colorScheme.onSurface,
-          )
+      buttons.forEachIndexed { index, (icon, label, keyCode) ->
+        val isPlayPause = index == 2
+        val cue = if (isPlayPause) FeedbackCue.CONFIRM_CHIME else FeedbackCue.NAV_TICK
+        TactileKeyButton(
+          onClick = { onKey(keyCode, cue) },
+          onHoldStart = if (isPlayPause) null else ({ onKeyHoldStart(keyCode, cue) }),
+          onHoldEnd = if (isPlayPause) null else ({ onKeyHoldEnd(keyCode) }),
+          contentDescription = label,
+          shape = RoundedCornerShape(16.dp),
+          containerColor =
+            if (isPlayPause) MaterialTheme.colorScheme.primaryContainer
+            else MaterialTheme.colorScheme.surfaceVariant,
+          borderColor =
+            if (isPlayPause) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+            else MaterialTheme.colorScheme.outlineVariant,
+          modifier =
+            Modifier
+              .weight(if (isPlayPause) 1.24f else 1f)
+              .height(barHeight)
+              .testTag("media_${keyCode.name.lowercase()}"),
+        ) {
+          if (icon == null) {
+            PlayPauseGlyph(
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(iconSize),
+            )
+          } else {
+            Icon(
+              imageVector = icon,
+              contentDescription = label,
+              tint = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.size(iconSize),
+            )
+          }
         }
       }
     }
@@ -1042,13 +1156,31 @@ fun StreamingShortcutsGrid(
   onAddOttApp: (() -> Unit)? = null,
 ) {
   val safeColumns = columns.coerceIn(2, 4)
-  val tileHeight = if (compact) 76.dp else 88.dp
-  val logoSize = if (compact) 36.dp else 42.dp
 
-  Column(
-    modifier = modifier.fillMaxWidth(),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
-  ) {
+  BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+    val gridWidth = maxWidth
+    val widthSuggestedCols = (gridWidth / 122.dp).toInt().coerceIn(2, 5)
+    val effectiveColumns =
+      when {
+        gridWidth < 310.dp -> minOf(safeColumns, 2)
+        gridWidth < 360.dp -> minOf(safeColumns, 3)
+        gridWidth >= 540.dp && shortcuts.size > safeColumns ->
+          maxOf(safeColumns, minOf(widthSuggestedCols, shortcuts.size))
+        else -> safeColumns
+      }
+    val rowGap = if (gridWidth < 340.dp) 8.dp else 10.dp
+    val tileHeight =
+      when {
+        compact -> 74.dp
+        gridWidth >= 540.dp -> 94.dp
+        else -> 88.dp
+      }
+    val logoSize = if (compact || gridWidth < 330.dp) 36.dp else 42.dp
+
+    Column(
+      modifier = Modifier.fillMaxWidth(),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.SpaceBetween,
@@ -1104,105 +1236,105 @@ fun StreamingShortcutsGrid(
       }
     }
 
-    if (shortcuts.isEmpty()) {
-      Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .then(if (onOpenCustomize != null) Modifier.clickable(onClick = onOpenCustomize) else Modifier)
-            .testTag("shortcuts_empty_card"),
-      ) {
-        Column(
-          modifier = Modifier.padding(16.dp),
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(4.dp),
+      if (shortcuts.isEmpty()) {
+        Surface(
+          color = MaterialTheme.colorScheme.surface,
+          shape = RoundedCornerShape(16.dp),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(16.dp))
+              .then(if (onOpenCustomize != null) Modifier.clickable(onClick = onOpenCustomize) else Modifier)
+              .testTag("shortcuts_empty_card"),
         ) {
-          Text(
-            text = "No streaming apps selected",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text = "Tap Customize UI or Add App to pick your favorite OTT apps.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-      }
-      return
-    }
-
-    val rows = remember(shortcuts, safeColumns) { shortcuts.chunked(safeColumns) }
-    rows.forEach { rowItems ->
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        rowItems.forEach { shortcut ->
-          TactileKeyButton(
-            onClick = { onLaunchShortcut(shortcut) },
-            contentDescription = "Launch ${shortcut.name}",
-            shape = RoundedCornerShape(18.dp),
-            containerColor = MaterialTheme.colorScheme.surface,
-            borderColor = shortcut.accentColor.copy(alpha = 0.35f),
-            modifier = Modifier.weight(1f).height(tileHeight).testTag("shortcut_${shortcut.id}"),
+          Column(
+            modifier = Modifier.padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
           ) {
-            val isVerifiedOnTv = shortcut.id in verifiedOnTvIds
-            Box(
-              modifier =
-                Modifier
-                  .fillMaxSize()
-                  .background(
-                    Brush.verticalGradient(
-                      colors =
-                        listOf(
-                          shortcut.accentColor.copy(alpha = 0.14f),
-                          Color.Transparent,
-                        )
-                    )
-                  ),
-            ) {
-              if (isVerifiedOnTv) {
+            Text(
+              text = "No streaming apps selected",
+              style = MaterialTheme.typography.titleSmall,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = "Tap Customize UI or Add App to pick your favorite OTT apps.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+      } else {
+        val rows = remember(shortcuts, effectiveColumns) { shortcuts.chunked(effectiveColumns) }
+        rows.forEach { rowItems ->
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(rowGap),
+          ) {
+            rowItems.forEach { shortcut ->
+              TactileKeyButton(
+                onClick = { onLaunchShortcut(shortcut) },
+                contentDescription = "Launch ${shortcut.name}",
+                shape = RoundedCornerShape(18.dp),
+                containerColor = MaterialTheme.colorScheme.surface,
+                borderColor = shortcut.accentColor.copy(alpha = 0.35f),
+                modifier = Modifier.weight(1f).height(tileHeight).testTag("shortcut_${shortcut.id}"),
+              ) {
+                val isVerifiedOnTv = shortcut.id in verifiedOnTvIds
                 Box(
                   modifier =
                     Modifier
-                      .align(Alignment.TopEnd)
-                      .padding(top = 7.dp, end = 7.dp)
-                      .size(7.dp)
-                      .clip(CircleShape)
-                      .background(Color(0xFF10B981))
-                      .testTag("verified_tv_dot_${shortcut.id}"),
-                )
-              }
-              Column(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-              ) {
-                OttAppIconTile(
-                  shortcut = shortcut,
-                  modifier = Modifier.size(logoSize),
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                  text = shortcut.name,
-                  style = MaterialTheme.typography.labelMedium,
-                  fontWeight = FontWeight.SemiBold,
-                  color = MaterialTheme.colorScheme.onSurface,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                  textAlign = TextAlign.Center,
-                )
+                      .fillMaxSize()
+                      .background(
+                        Brush.verticalGradient(
+                          colors =
+                            listOf(
+                              shortcut.accentColor.copy(alpha = 0.14f),
+                              Color.Transparent,
+                            )
+                        )
+                      ),
+                ) {
+                  if (isVerifiedOnTv) {
+                    Box(
+                      modifier =
+                        Modifier
+                          .align(Alignment.TopEnd)
+                          .padding(top = 7.dp, end = 7.dp)
+                          .size(7.dp)
+                          .clip(CircleShape)
+                          .background(Color(0xFF10B981))
+                          .testTag("verified_tv_dot_${shortcut.id}"),
+                    )
+                  }
+                  Column(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                  ) {
+                    OttAppIconTile(
+                      shortcut = shortcut,
+                      modifier = Modifier.size(logoSize),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                      text = shortcut.name,
+                      style = MaterialTheme.typography.labelMedium,
+                      fontWeight = FontWeight.SemiBold,
+                      color = MaterialTheme.colorScheme.onSurface,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      textAlign = TextAlign.Center,
+                    )
+                  }
+                }
               }
             }
+            repeat(effectiveColumns - rowItems.size) {
+              Spacer(modifier = Modifier.weight(1f))
+            }
           }
-        }
-        repeat(safeColumns - rowItems.size) {
-          Spacer(modifier = Modifier.weight(1f))
         }
       }
     }

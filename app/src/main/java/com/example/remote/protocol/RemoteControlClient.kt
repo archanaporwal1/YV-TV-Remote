@@ -128,6 +128,9 @@ class RemoteControlClient(
   private val _detectedTvApp = MutableSharedFlow<DetectedTvAppSignal>(extraBufferCapacity = 16)
   val detectedTvApp: SharedFlow<DetectedTvAppSignal> = _detectedTvApp.asSharedFlow()
 
+  private val _connectionLatencyMs = MutableStateFlow<Int?>(null)
+  val connectionLatencyMs: StateFlow<Int?> = _connectionLatencyMs.asStateFlow()
+
   private val writeMutex = Mutex()
   private val appLinkLaunchMutex = Mutex()
   private var scope: CoroutineScope? = null
@@ -136,6 +139,7 @@ class RemoteControlClient(
   @Volatile private var socket: SSLSocket? = null
   @Volatile private var outputStream: OutputStream? = null
   @Volatile private var lastInboundAtMs: Long = 0L
+  @Volatile private var connectStartedAtMs: Long = 0L
   @Volatile private var serverSendsPings: Boolean = false
   @Volatile private var serverAnswersClientPings: Boolean = false
   @Volatile private var activeAppLinkProbe: String? = null
@@ -144,6 +148,8 @@ class RemoteControlClient(
     private set
   private val unansweredClientPings = AtomicInteger(0)
   private val pingSequence = AtomicInteger(1)
+  private val lastPingSeqSent = AtomicInteger(0)
+  private val lastPingSentAtNs = AtomicLong(0L)
 
   fun isConnectionHealthy(): Boolean {
     val sock = socket ?: return false
@@ -169,6 +175,8 @@ class RemoteControlClient(
     _sessionEvent.value = SessionEvent.Connecting
     _imeState.value = TvImeState()
     _voiceSessionRequest.value = null
+    _connectionLatencyMs.value = null
+    connectStartedAtMs = System.currentTimeMillis()
 
     val connectSuccess =
       withContext(Dispatchers.IO) {
@@ -180,6 +188,8 @@ class RemoteControlClient(
             WifiNetworkBinder.createPlainSocket(appContext, host).apply {
               keepAlive = true
               tcpNoDelay = true
+              runCatching { setPerformancePreferences(0, 2, 1) }
+              runCatching { trafficClass = 0x10 }
               soTimeout = CONNECT_TIMEOUT_MS
               connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
             }
@@ -188,6 +198,7 @@ class RemoteControlClient(
               useClientMode = true
               keepAlive = true
               tcpNoDelay = true
+              runCatching { trafficClass = 0x10 }
               soTimeout = HANDSHAKE_TIMEOUT_MS
               startHandshake()
               soTimeout = socketReadTimeoutMs
@@ -300,11 +311,14 @@ class RemoteControlClient(
 
   private suspend fun sendKeepalivePing(targetSocket: SSLSocket? = null): Boolean {
     unansweredClientPings.incrementAndGet()
+    val seq = pingSequence.getAndIncrement()
+    lastPingSeqSent.set(seq)
+    lastPingSentAtNs.set(System.nanoTime())
     val ping =
       RemoteMessage.newBuilder()
         .setRemotePingRequest(
           RemotePingRequest.newBuilder()
-            .setVal1(pingSequence.getAndIncrement())
+            .setVal1(seq)
             .build()
         )
         .build()
@@ -363,6 +377,10 @@ class RemoteControlClient(
               break
             }
             if (_sessionEvent.value != SessionEvent.Connected) {
+              if (_connectionLatencyMs.value == null && connectStartedAtMs > 0L) {
+                _connectionLatencyMs.value =
+                  ((System.currentTimeMillis() - connectStartedAtMs).coerceIn(1L, 9_999L)).toInt()
+              }
               _sessionEvent.value = SessionEvent.Connected
             }
           }
@@ -379,6 +397,10 @@ class RemoteControlClient(
               break
             }
             if (_sessionEvent.value != SessionEvent.Connected) {
+              if (_connectionLatencyMs.value == null && connectStartedAtMs > 0L) {
+                _connectionLatencyMs.value =
+                  ((System.currentTimeMillis() - connectStartedAtMs).coerceIn(1L, 9_999L)).toInt()
+              }
               _sessionEvent.value = SessionEvent.Connected
             }
           }
@@ -398,6 +420,11 @@ class RemoteControlClient(
           message.hasRemotePingResponse() -> {
             serverAnswersClientPings = true
             unansweredClientPings.set(0)
+            val sentAtNs = lastPingSentAtNs.get()
+            if (sentAtNs > 0L && message.remotePingResponse.val1 == lastPingSeqSent.get()) {
+              val rttMs = ((System.nanoTime() - sentAtNs) / 1_000_000L).coerceIn(1L, 9_999L).toInt()
+              _connectionLatencyMs.value = rttMs
+            }
           }
           message.hasRemoteImeKeyInject() -> {
             val imeInject = message.remoteImeKeyInject
@@ -456,6 +483,10 @@ class RemoteControlClient(
             }
           }
           message.hasRemoteStart() -> {
+            if (_connectionLatencyMs.value == null && connectStartedAtMs > 0L) {
+              _connectionLatencyMs.value =
+                ((System.currentTimeMillis() - connectStartedAtMs).coerceIn(1L, 9_999L)).toInt()
+            }
             _sessionEvent.value = SessionEvent.Connected
           }
           message.hasRemoteSetVolumeLevel() -> {
@@ -504,15 +535,17 @@ class RemoteControlClient(
         }
       }
       if (sessionScope.isActive && socket === sslSocket) {
-        if (!hasReceivedMessage && _sessionEvent.value == SessionEvent.Connecting) {
+        val prevEvent = _sessionEvent.value
+        cleanupSocketOnly(expectedSocket = sslSocket)
+        if (!hasReceivedMessage && prevEvent == SessionEvent.Connecting) {
           _sessionEvent.value =
             SessionEvent.PairingRequired(
               reason = "TV closed the remote channel before handshake completed.",
               isExplicitTlsRejection = false,
             )
         } else if (
-          _sessionEvent.value == SessionEvent.Connected ||
-          _sessionEvent.value == SessionEvent.Connecting
+          prevEvent == SessionEvent.Connected ||
+          prevEvent == SessionEvent.Connecting
         ) {
           _sessionEvent.value =
             SessionEvent.ConnectionLost("TV connection closed while idle or switching devices.")
@@ -522,6 +555,7 @@ class RemoteControlClient(
       throw ce
     } catch (e: SSLException) {
       if (sessionScope.isActive && socket === sslSocket) {
+        cleanupSocketOnly(expectedSocket = sslSocket)
         if (isCertificateOrHandshakeError(e)) {
           _sessionEvent.value =
             SessionEvent.PairingRequired(
@@ -536,6 +570,7 @@ class RemoteControlClient(
     } catch (t: Throwable) {
       if (t is VirtualMachineError) throw t
       if (sessionScope.isActive && socket === sslSocket) {
+        cleanupSocketOnly(expectedSocket = sslSocket)
         _sessionEvent.value =
           SessionEvent.ConnectionLost(t.message ?: "Connection to TV was interrupted.")
       }
@@ -779,6 +814,9 @@ class RemoteControlClient(
         if (expectedSocket != null && sock !== expectedSocket) {
           return@withLock false
         }
+        if (expectedSocket == null && _sessionEvent.value !is SessionEvent.Connected) {
+          return@withLock false
+        }
         if (out == null || sock == null || sock.isClosed || !sock.isConnected) {
           if (_sessionEvent.value is SessionEvent.Connected) {
             _sessionEvent.value = SessionEvent.ConnectionLost("Remote socket disconnected.")
@@ -838,6 +876,8 @@ class RemoteControlClient(
     }
     activeAppLinkProbe = null
     _voiceSessionRequest.value = null
+    _connectionLatencyMs.value = null
+    lastPingSentAtNs.set(0L)
     outputStream = null
     try {
       current?.close()
@@ -849,14 +889,14 @@ class RemoteControlClient(
   companion object {
     const val DEFAULT_REMOTE_PORT = 6466
     const val NATIVE_LAUNCH_ERROR_WAIT_MS = 420L
-    const val DEFAULT_KEEPALIVE_INTERVAL_MS = 25_000L
-    const val DEFAULT_SOCKET_READ_TIMEOUT_MS = 30_000
-    const val DEFAULT_STALE_CONNECTION_TIMEOUT_MS = 45_000L
+    const val DEFAULT_KEEPALIVE_INTERVAL_MS = 12_000L
+    const val DEFAULT_SOCKET_READ_TIMEOUT_MS = 16_000
+    const val DEFAULT_STALE_CONNECTION_TIMEOUT_MS = 30_000L
     private const val MIN_UNANSWERED_PINGS_FOR_STALE = 2
     const val DEFAULT_FEATURE_CODE = 622
     const val FEATURE_CODE_FULL = 639
-    private const val CONNECT_TIMEOUT_MS = 8_000
-    private const val HANDSHAKE_TIMEOUT_MS = 10_000
+    private const val CONNECT_TIMEOUT_MS = 4_500
+    private const val HANDSHAKE_TIMEOUT_MS = 6_500
     private val eventSequence = AtomicLong(1L)
 
     private fun nextEventId(): Long = eventSequence.getAndIncrement()

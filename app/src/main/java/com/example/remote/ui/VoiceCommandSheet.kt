@@ -368,7 +368,7 @@ fun VoiceCommandSheet(
                   if (voiceState.isListening) MaterialTheme.colorScheme.onError
                   else MaterialTheme.colorScheme.onPrimary,
               ),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
             modifier = Modifier.weight(1f).height(48.dp).testTag("voice_mic_toggle_button"),
           ) {
             Icon(
@@ -376,7 +376,7 @@ fun VoiceCommandSheet(
               contentDescription = null,
               modifier = Modifier.size(18.dp),
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(5.dp))
             Text(
               text =
                 when {
@@ -385,14 +385,14 @@ fun VoiceCommandSheet(
                   else -> "Tap to Speak"
                 },
               maxLines = 1,
-              softWrap = false,
+              overflow = TextOverflow.Ellipsis,
             )
           }
 
           OutlinedButton(
             onClick = { runCatching { onTriggerTvAssistant() } },
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
             modifier = Modifier.weight(1f).height(48.dp).testTag("voice_tv_assistant_button"),
           ) {
             Icon(
@@ -400,8 +400,8 @@ fun VoiceCommandSheet(
               contentDescription = null,
               modifier = Modifier.size(18.dp),
             )
-            Spacer(Modifier.width(6.dp))
-            Text("TV Assistant", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.width(5.dp))
+            Text("TV Assistant", maxLines = 1, overflow = TextOverflow.Ellipsis)
           }
         }
       }

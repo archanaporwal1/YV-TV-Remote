@@ -66,6 +66,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.proto.remote.RemoteKeyCode
 import com.example.remote.feedback.FeedbackCue
@@ -294,7 +295,7 @@ fun KeyboardSearchSheet(
 
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         OutlinedButton(
           onClick = {
@@ -302,16 +303,16 @@ fun KeyboardSearchSheet(
             showSoftKeyboardNow()
           },
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-          modifier = Modifier.weight(1f).height(48.dp).testTag("keyboard_open_tv_search"),
+          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+          modifier = Modifier.weight(1.1f).height(48.dp).testTag("keyboard_open_tv_search"),
         ) {
           Icon(
             imageVector = Icons.Rounded.Search,
             contentDescription = null,
             modifier = Modifier.size(18.dp),
           )
-          Spacer(Modifier.width(5.dp))
-          Text("TV Search", maxLines = 1, softWrap = false)
+          Spacer(Modifier.width(4.dp))
+          Text("TV Search", maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
 
         OutlinedButton(
@@ -328,8 +329,8 @@ fun KeyboardSearchSheet(
             }
           },
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-          modifier = Modifier.height(48.dp).testTag("keyboard_paste_btn"),
+          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+          modifier = Modifier.weight(0.85f).height(48.dp).testTag("keyboard_paste_btn"),
         ) {
           Icon(
             imageVector = Icons.Rounded.ContentPaste,
@@ -337,30 +338,30 @@ fun KeyboardSearchSheet(
             modifier = Modifier.size(18.dp),
           )
           Spacer(Modifier.width(4.dp))
-          Text("Paste", maxLines = 1, softWrap = false)
+          Text("Paste", maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
 
         Button(
           onClick = { runCatching { onSubmitSearch(query, inputMode) } },
-          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
           colors =
             ButtonDefaults.buttonColors(
               containerColor = MaterialTheme.colorScheme.primary,
               contentColor = MaterialTheme.colorScheme.onPrimary,
             ),
-          modifier = Modifier.weight(1f).height(48.dp).testTag("keyboard_submit_search"),
+          modifier = Modifier.weight(1.05f).height(48.dp).testTag("keyboard_submit_search"),
         ) {
           Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardReturn,
             contentDescription = null,
             modifier = Modifier.size(18.dp),
           )
-          Spacer(Modifier.width(5.dp))
+          Spacer(Modifier.width(4.dp))
           Text(
             text = if (inputMode == KeyboardInputMode.DIRECT_KEYS) "Go" else "Search",
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
-            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
           )
         }
       }

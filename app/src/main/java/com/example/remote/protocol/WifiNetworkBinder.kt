@@ -4,15 +4,104 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Binds private LAN TCP sockets directly to the active Wi-Fi [Network] when available so Android's
  * multi-interface routing never sends local TV traffic over cellular or stale default routes.
  */
 object WifiNetworkBinder {
+
+  private val initialized = AtomicBoolean(false)
+  @Volatile private var cachedWifiNetwork: Network? = null
+
+  fun ensureInitialized(context: Context?) {
+    if (context == null || !initialized.compareAndSet(false, true)) return
+    runCatching {
+      val cm =
+        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+          as? ConnectivityManager ?: return
+      cachedWifiNetwork = findWifiNetworkViaApi(cm)
+      val request =
+        NetworkRequest.Builder()
+          .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+          .build()
+      cm.registerNetworkCallback(
+        request,
+        object : ConnectivityManager.NetworkCallback() {
+          override fun onAvailable(network: Network) {
+            cachedWifiNetwork = pickPreferredWifi(cm, cachedWifiNetwork, network)
+          }
+
+          override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            if (networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+              cachedWifiNetwork = pickPreferredWifi(cm, cachedWifiNetwork, network)
+            }
+          }
+
+          override fun onLost(network: Network) {
+            if (cachedWifiNetwork == network) {
+              cachedWifiNetwork = findWifiNetworkViaApi(cm)
+            }
+          }
+        },
+      )
+    }.onFailure {
+      initialized.set(false)
+    }
+  }
+
+  private fun pickPreferredWifi(
+    cm: ConnectivityManager,
+    existing: Network?,
+    candidate: Network,
+  ): Network {
+    val candidateCaps = runCatching { cm.getNetworkCapabilities(candidate) }.getOrNull()
+    if (candidateCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true) {
+      return candidate
+    }
+    if (existing != null) {
+      val existingCaps = runCatching { cm.getNetworkCapabilities(existing) }.getOrNull()
+      if (existingCaps != null && existingCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+        return existing
+      }
+    }
+    return candidate
+  }
+
+  private fun findWifiNetworkViaApi(cm: ConnectivityManager): Network? {
+    val active = cm.activeNetwork
+    if (active != null) {
+      val activeCaps = cm.getNetworkCapabilities(active)
+      if (
+        activeCaps != null &&
+        activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+        activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+      ) {
+        return active
+      }
+    }
+    @Suppress("DEPRECATION")
+    val networks = cm.allNetworks
+    var bestWifi: Network? = null
+    for (network in networks) {
+      val caps = cm.getNetworkCapabilities(network) ?: continue
+      if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+          return network
+        }
+        if (bestWifi == null) {
+          bestWifi = network
+        }
+      }
+    }
+    return bestWifi
+  }
 
   fun isPrivateLanHost(host: String): Boolean {
     val clean = host.trim().lowercase()
@@ -36,25 +125,19 @@ object WifiNetworkBinder {
 
   fun findActiveWifiNetwork(context: Context?): Network? {
     if (context == null) return null
+    ensureInitialized(context)
     return runCatching {
       val cm =
         context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE)
           as? ConnectivityManager ?: return null
-      @Suppress("DEPRECATION")
-      val networks = cm.allNetworks
-      var bestWifi: Network? = null
-      for (network in networks) {
-        val caps = cm.getNetworkCapabilities(network) ?: continue
-        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-          if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
-            return network
-          }
-          if (bestWifi == null) {
-            bestWifi = network
-          }
+      val cached = cachedWifiNetwork
+      if (cached != null) {
+        val caps = cm.getNetworkCapabilities(cached)
+        if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+          return cached
         }
       }
-      bestWifi
+      findWifiNetworkViaApi(cm).also { cachedWifiNetwork = it }
     }.getOrNull()
   }
 
@@ -69,6 +152,30 @@ object WifiNetworkBinder {
       }
     }
     return Socket()
+  }
+
+  fun isHostTcpReachable(
+    context: Context?,
+    host: String,
+    port: Int,
+    timeoutMs: Int = 450,
+  ): Boolean {
+    val cleanHost = host.trim()
+    if (cleanHost.isEmpty() || port !in 1..65535) return false
+    var socket: Socket? = null
+    return try {
+      socket =
+        createPlainSocket(context, cleanHost).apply {
+          tcpNoDelay = true
+          soTimeout = timeoutMs
+        }
+      socket.connect(InetSocketAddress(cleanHost, port), timeoutMs)
+      true
+    } catch (_: Throwable) {
+      false
+    } finally {
+      runCatching { socket?.close() }
+    }
   }
 
   fun isLanIpv4Address(address: InetAddress?): Boolean {

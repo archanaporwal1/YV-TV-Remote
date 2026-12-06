@@ -11,11 +11,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,12 +36,14 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -77,12 +86,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -324,6 +336,17 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
     Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
       AnimatedContent(
         targetState = uiState.showConnectionHub,
+        transitionSpec = {
+          val animSpec = tween<androidx.compose.ui.unit.IntOffset>(220, easing = FastOutSlowInEasing)
+          val fadeSpec = tween<Float>(200, easing = FastOutSlowInEasing)
+          if (targetState) {
+            (slideInHorizontally(animSpec) { -it / 4 } + fadeIn(fadeSpec)) togetherWith
+              (slideOutHorizontally(animSpec) { it / 4 } + fadeOut(fadeSpec))
+          } else {
+            (slideInHorizontally(animSpec) { it / 4 } + fadeIn(fadeSpec)) togetherWith
+              (slideOutHorizontally(animSpec) { -it / 4 } + fadeOut(fadeSpec))
+          }
+        },
         label = "screen_switch",
       ) { showHub ->
         if (showHub) {
@@ -702,94 +725,123 @@ fun RemoteControlScreen(
     BoxWithConstraints(
       modifier =
         Modifier
-          .widthIn(max = 960.dp)
-          .fillMaxSize()
-          .padding(horizontal = 16.dp),
+          .widthIn(max = 1040.dp)
+          .fillMaxSize(),
     ) {
       val availWidth = maxWidth
       val availHeight = maxHeight
-      val isWideLayout = availWidth >= 660.dp || (availWidth > availHeight && availWidth >= 540.dp)
-      val isNarrowWidth = availWidth < 370.dp
+      val isWideLayout = availWidth >= 660.dp || (availWidth > availHeight && availWidth >= 520.dp)
+      val isUltraNarrowWidth = availWidth < 335.dp
+      val isNarrowWidth = availWidth < 365.dp
+      val outerHorizontalPad =
+        when {
+          isUltraNarrowWidth -> 10.dp
+          isNarrowWidth -> 12.dp
+          availWidth >= 660.dp -> 24.dp
+          else -> 16.dp
+        }
+      val innerAvailWidth = (availWidth - outerHorizontalPad * 2).coerceAtLeast(240.dp)
 
-      // Adaptive viewport sizing so the entire remote fits smoothly without scrolling
-      // on typical handhelds, compact phones, foldables, and tablets.
-      val topChromeEstimate = 68.dp
+      val topSpacing = if (availHeight < 640.dp) 4.dp else 10.dp
+      val bottomHeaderSpacing = if (availHeight < 640.dp) 4.dp else 8.dp
+      val isCompactHeight = availHeight < 640.dp
+      val hasErrorBanner = uiState.connectionStatus is ConnectionStatus.Error
+      val hasUpdateBanner = uiState.availableUpdate != null
       val bannerReserve =
-        (if (uiState.connectionStatus is ConnectionStatus.Error) 86.dp else 0.dp) +
-          (if (uiState.availableUpdate != null) 66.dp else 0.dp)
-      val bodyBudget = (availHeight - topChromeEstimate - bannerReserve).coerceAtLeast(360.dp)
-
-      val adaptiveGap: Dp
-      val adaptivePodSize: Dp
-      val adaptiveNavHeight: Dp
-      val adaptiveConsoleHeight: Dp
-      val adaptiveMediaHeight: Dp
-
-      if (isWideLayout) {
-        adaptiveGap =
-          if (compact) 8.dp
-          else ((bodyBudget - 340.dp) * 0.08f).coerceIn(10.dp, 18.dp)
-        val columnBudget = (bodyBudget - adaptiveGap * 2).coerceAtLeast(240.dp)
-        val maxPodByHeight = columnBudget - 48.dp - if (uiPrefs.showNavigationRow) 54.dp + adaptiveGap else 0.dp
-        val maxPodByColWidth = (availWidth / 2f) - 48.dp
-        adaptivePodSize =
-          minOf(maxPodByHeight, maxPodByColWidth, if (compact) 232.dp else 268.dp).coerceAtLeast(168.dp)
-        adaptiveNavHeight = (columnBudget * 0.14f).coerceIn(48.dp, 58.dp)
-        adaptiveConsoleHeight = (columnBudget * 0.48f).coerceIn(154.dp, 182.dp)
-        adaptiveMediaHeight = (columnBudget * 0.14f).coerceIn(48.dp, 56.dp)
-      } else {
-        val headerRowHeight = 48.dp
-        val showNav = uiPrefs.showNavigationRow
-        val showVol = uiPrefs.showVolumeAndChannel
-        val showMedia = uiPrefs.showMediaTransport
-        val activeSections =
-          2 + (if (showNav) 1 else 0) + 1 + (if (showMedia) 1 else 0) // Header + Pad + Nav? + Vol/Voice + Media?
-        val baseGapCount = (activeSections - 1).coerceAtLeast(1)
-
-        adaptiveNavHeight =
-          if (!showNav) 0.dp
-          else (bodyBudget * 0.082f).coerceIn(48.dp, if (compact) 52.dp else 56.dp)
-        adaptiveConsoleHeight =
-          if (!showVol) 48.dp
-          else (bodyBudget * 0.235f).coerceIn(152.dp, if (compact) 158.dp else 172.dp)
-        adaptiveMediaHeight =
-          if (!showMedia) 0.dp
-          else (bodyBudget * 0.078f).coerceIn(48.dp, if (compact) 50.dp else 54.dp)
-
-        val minGap = if (compact) 6.dp else 8.dp
-        val maxGap = if (compact) 10.dp else 14.dp
-        val fixedRowsHeight = headerRowHeight + adaptiveNavHeight + adaptiveConsoleHeight + adaptiveMediaHeight
-        val remainingForPadAndGaps = (bodyBudget - fixedRowsHeight).coerceAtLeast(190.dp)
-        val idealGap = ((remainingForPadAndGaps - 210.dp) / baseGapCount).coerceIn(minGap, maxGap)
-        adaptiveGap = idealGap
-
-        val maxPodByWidth = (availWidth - 40.dp).coerceAtLeast(172.dp)
-        val maxPodByHeight = (remainingForPadAndGaps - idealGap * baseGapCount).coerceAtLeast(172.dp)
-        val targetCap = if (compact) 224.dp else 258.dp
-        adaptivePodSize = minOf(maxPodByWidth, maxPodByHeight, targetCap).coerceAtLeast(168.dp)
-      }
-
-      val horizontalPadding = if (isNarrowWidth) 0.dp else 2.dp
+        (if (hasErrorBanner) 86.dp else 0.dp) +
+          (if (hasUpdateBanner) 66.dp else 0.dp)
+      val showNav = uiPrefs.showNavigationRow
+      val showVol = uiPrefs.showVolumeAndChannel
+      val showMedia = uiPrefs.showMediaTransport
+      val density = LocalDensity.current
+      var measuredModeRowHeight by remember { mutableStateOf(48.dp) }
 
       Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = horizontalPadding),
+        modifier = Modifier.fillMaxSize().padding(horizontal = outerHorizontalPad),
       ) {
-        Spacer(Modifier.height(if (availHeight < 660.dp) 6.dp else 10.dp))
+        Spacer(Modifier.height(topSpacing))
         RemoteTopTelemetryBar(
           status = uiState.connectionStatus,
           activeProfileName = activeProfileName,
           activeTvAppLabel = uiState.tvImeState.appLabel,
+          latencyMs = uiState.connectionLatencyMs,
+          isWifiConnected = uiState.isWifiConnected,
+          narrowWidth = isNarrowWidth,
+          ultraNarrowWidth = isUltraNarrowWidth,
+          compactHeight = isCompactHeight,
           onOpenConnectionHub = onOpenConnectionHub,
           onOpenCustomizeUi = onOpenCustomizeUi,
           onOpenSettings = onOpenSettings,
           onPowerClick = { onSendKey(RemoteKeyCode.KEYCODE_POWER, FeedbackCue.POWER_OR_APP) },
         )
-        Spacer(Modifier.height(if (availHeight < 660.dp) 4.dp else 8.dp))
+        Spacer(Modifier.height(bottomHeaderSpacing))
 
-        Column(
-          modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 2.dp),
-          verticalArrangement = Arrangement.spacedBy(adaptiveGap),
+        BoxWithConstraints(
+          modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
+          val realBodyBudget = (maxHeight - bannerReserve - 4.dp).coerceAtLeast(180.dp)
+          val adaptiveGap: Dp
+          val adaptivePodSize: Dp
+          val adaptiveNavHeight: Dp
+          val adaptiveConsoleHeight: Dp
+          val adaptiveMediaHeight: Dp
+
+          if (isWideLayout) {
+            val columnGap = if (availWidth >= 760.dp) 24.dp else 16.dp
+            val colWidth = ((innerAvailWidth - columnGap) / 2f).coerceAtLeast(220.dp)
+            adaptiveGap =
+              if (compact || realBodyBudget < 320.dp) ((realBodyBudget - 240.dp) * 0.04f).coerceIn(5.dp, 12.dp)
+              else ((realBodyBudget - 260.dp) * 0.065f).coerceIn(8.dp, 18.dp)
+
+            adaptiveNavHeight =
+              if (!showNav) 0.dp
+              else (realBodyBudget * 0.135f).coerceIn(48.dp, if (compact) 54.dp else 62.dp)
+            adaptiveConsoleHeight =
+              if (!showVol) 48.dp
+              else (realBodyBudget * 0.46f).coerceIn(146.dp, if (compact) 172.dp else 198.dp)
+            adaptiveMediaHeight =
+              if (!showMedia) 0.dp
+              else (realBodyBudget * 0.135f).coerceIn(48.dp, if (compact) 52.dp else 60.dp)
+
+            val leftFixed =
+              measuredModeRowHeight + (if (showNav) adaptiveNavHeight + adaptiveGap else 0.dp) + adaptiveGap
+            val maxPodByHeight = (realBodyBudget - leftFixed).coerceAtLeast(140.dp)
+            val maxPodByColWidth = (colWidth - 16.dp).coerceAtLeast(140.dp)
+            val podCap = if (compact) 256.dp else 306.dp
+            adaptivePodSize = minOf(maxPodByHeight, maxPodByColWidth, podCap).coerceAtLeast(140.dp)
+          } else {
+            val headerRowHeight = measuredModeRowHeight
+            val activeSections =
+              2 + (if (showNav) 1 else 0) + 1 + (if (showMedia) 1 else 0)
+            val baseGapCount = (activeSections - 1).coerceAtLeast(1)
+
+            adaptiveNavHeight =
+              if (!showNav) 0.dp
+              else (realBodyBudget * 0.084f).coerceIn(48.dp, if (compact) 54.dp else 62.dp)
+            adaptiveConsoleHeight =
+              if (!showVol) 48.dp
+              else (realBodyBudget * 0.245f).coerceIn(148.dp, if (compact) 168.dp else 192.dp)
+            adaptiveMediaHeight =
+              if (!showMedia) 0.dp
+              else (realBodyBudget * 0.080f).coerceIn(48.dp, if (compact) 52.dp else 58.dp)
+
+            val minGap = if (realBodyBudget < 500.dp) 5.dp else if (compact) 6.dp else 8.dp
+            val maxGap = if (compact) 14.dp else 22.dp
+            val fixedRowsHeight = headerRowHeight + adaptiveNavHeight + adaptiveConsoleHeight + adaptiveMediaHeight
+            val remainingForPadAndGaps = (realBodyBudget - fixedRowsHeight).coerceAtLeast(160.dp)
+            val baselinePod = if (compact) 192.dp else 212.dp
+            adaptiveGap = ((remainingForPadAndGaps - baselinePod) / baseGapCount).coerceIn(minGap, maxGap)
+
+            val maxPodByWidth = (innerAvailWidth - 12.dp).coerceAtLeast(152.dp)
+            val maxPodByHeight = (remainingForPadAndGaps - adaptiveGap * baseGapCount).coerceAtLeast(148.dp)
+            val targetCap = if (compact) 238.dp else 296.dp
+            adaptivePodSize = minOf(maxPodByWidth, maxPodByHeight, targetCap).coerceAtLeast(148.dp)
+          }
+
+          Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(adaptiveGap),
+          ) {
           val errorStatus = uiState.connectionStatus as? ConnectionStatus.Error
           AnimatedVisibility(visible = errorStatus != null) {
             errorStatus?.let { err ->
@@ -810,10 +862,25 @@ fun RemoteControlScreen(
           }
 
           if (isWideLayout) {
+            val wideSpacing = if (availWidth >= 760.dp) 24.dp else 16.dp
             Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(20.dp),
-              verticalAlignment = Alignment.Top,
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .then(
+                    if (!uiPrefs.showStreamingShortcuts && !hasErrorBanner && !hasUpdateBanner) {
+                      Modifier.heightIn(min = realBodyBudget)
+                    } else {
+                      Modifier
+                    }
+                  ),
+              horizontalArrangement = Arrangement.spacedBy(wideSpacing),
+              verticalAlignment =
+                if (!uiPrefs.showStreamingShortcuts && !hasErrorBanner && !hasUpdateBanner) {
+                  Alignment.CenterVertically
+                } else {
+                  Alignment.Top
+                },
             ) {
               Column(
                 modifier = Modifier.weight(1f),
@@ -823,6 +890,13 @@ fun RemoteControlScreen(
                 ModeAndKeyboardHeaderRow(
                   mode = uiState.inputMode,
                   narrowWidth = isNarrowWidth,
+                  modifier =
+                    Modifier.onSizeChanged { size ->
+                      val h = with(density) { size.height.toDp() }.coerceIn(48.dp, 72.dp)
+                      if (abs(h.value - measuredModeRowHeight.value) > 0.5f) {
+                        measuredModeRowHeight = h
+                      }
+                    },
                   onSwitch = onSwitchInputMode,
                   onOpenOttApps = onOpenOttApps,
                 )
@@ -900,14 +974,34 @@ fun RemoteControlScreen(
               }
             }
           } else {
+            val shouldBalancePortrait =
+              !uiPrefs.showStreamingShortcuts && !hasErrorBanner && !hasUpdateBanner
             Column(
-              modifier = Modifier.fillMaxWidth(),
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .then(
+                    if (shouldBalancePortrait) Modifier.heightIn(min = realBodyBudget)
+                    else Modifier
+                  ),
               horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(adaptiveGap),
+              verticalArrangement =
+                if (shouldBalancePortrait) {
+                  Arrangement.spacedBy(adaptiveGap, Alignment.CenterVertically)
+                } else {
+                  Arrangement.spacedBy(adaptiveGap)
+                },
             ) {
               ModeAndKeyboardHeaderRow(
                 mode = uiState.inputMode,
                 narrowWidth = isNarrowWidth,
+                modifier =
+                  Modifier.onSizeChanged { size ->
+                    val h = with(density) { size.height.toDp() }.coerceIn(48.dp, 72.dp)
+                    if (abs(h.value - measuredModeRowHeight.value) > 0.5f) {
+                      measuredModeRowHeight = h
+                    }
+                  },
                 onSwitch = onSwitchInputMode,
                 onOpenOttApps = onOpenOttApps,
               )
@@ -984,7 +1078,10 @@ fun RemoteControlScreen(
             }
           }
 
-          Spacer(Modifier.height(6.dp))
+          if (uiPrefs.showStreamingShortcuts || hasErrorBanner || hasUpdateBanner) {
+            Spacer(Modifier.height(6.dp))
+          }
+          }
         }
       }
     }
@@ -1103,38 +1200,63 @@ private fun RemoteTopTelemetryBar(
   status: ConnectionStatus,
   activeProfileName: String,
   activeTvAppLabel: String = "",
+  latencyMs: Int? = null,
+  isWifiConnected: Boolean = true,
+  narrowWidth: Boolean = false,
+  ultraNarrowWidth: Boolean = false,
+  compactHeight: Boolean = false,
   onOpenConnectionHub: () -> Unit,
   onOpenCustomizeUi: () -> Unit,
   onOpenSettings: () -> Unit,
   onPowerClick: () -> Unit,
 ) {
-  val (title, subtitle, dotColor) =
-    when (status) {
-      is ConnectionStatus.Connected -> {
+  val (title, subtitle, targetDotColor) =
+    when {
+      status is ConnectionStatus.Connected -> {
         val appPart = activeTvAppLabel.trim().takeIf { it.isNotEmpty() }
+        val latencyPart = if (latencyMs != null) " • ${latencyMs}ms" else ""
         val detail =
-          if (appPart != null) "$appPart • ${status.ipAddress}"
-          else "${status.ipAddress}:${status.port} • $activeProfileName"
+          if (appPart != null) "$appPart • ${status.ipAddress}$latencyPart"
+          else "${status.ipAddress}:${status.port}$latencyPart • $activeProfileName"
         Triple(status.displayName, detail, MaterialTheme.colorScheme.tertiary)
       }
-      is ConnectionStatus.Connecting ->
+      !isWifiConnected ->
+        Triple("Wi-Fi Disconnected", "Join TV Wi-Fi network • $activeProfileName", MaterialTheme.colorScheme.error)
+      status is ConnectionStatus.Connecting ->
         Triple(
           if (status.isSilentAutoHeal) "Reconnecting..." else "Connecting...",
           "${status.targetName} (${status.ipAddress})",
           AmberStatus,
         )
-      is ConnectionStatus.Pairing ->
+      status is ConnectionStatus.Pairing ->
         Triple("Pairing...", status.serverName, AmberStatus)
-      is ConnectionStatus.Error ->
+      status is ConnectionStatus.Error ->
         Triple("Connection Lost", status.message, MaterialTheme.colorScheme.error)
-      ConnectionStatus.Disconnected ->
+      else ->
         Triple("No TV Connected", "Tap to select or pair a TV • $activeProfileName", MaterialTheme.colorScheme.onSurfaceVariant)
     }
+
+  val animatedDotColor by
+    animateColorAsState(
+      targetValue = targetDotColor,
+      animationSpec = tween(240),
+      label = "telemetry_dot_color",
+    )
+
+  val barGap =
+    when {
+      ultraNarrowWidth -> 4.dp
+      narrowWidth -> 6.dp
+      else -> 8.dp
+    }
+  val chipHorizPad = if (ultraNarrowWidth) 8.dp else if (narrowWidth) 10.dp else 12.dp
+  val chipVertPad = if (compactHeight) 5.dp else if (narrowWidth) 7.dp else 9.dp
+  val chipInnerGap = if (ultraNarrowWidth) 6.dp else if (narrowWidth) 8.dp else 10.dp
 
   Row(
     modifier = Modifier.fillMaxWidth(),
     verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    horizontalArrangement = Arrangement.spacedBy(barGap),
   ) {
     Surface(
       color = MaterialTheme.colorScheme.surface,
@@ -1148,13 +1270,13 @@ private fun RemoteTopTelemetryBar(
           .testTag("remote_tv_selector_chip"),
     ) {
       Row(
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+        modifier = Modifier.padding(horizontal = chipHorizPad, vertical = chipVertPad),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(chipInnerGap),
       ) {
         TelemetryStatusDot(
           isConnected = status is ConnectionStatus.Connected,
-          dotColor = dotColor,
+          dotColor = animatedDotColor,
         )
         Column(modifier = Modifier.weight(1f)) {
           Text(
@@ -1177,7 +1299,7 @@ private fun RemoteTopTelemetryBar(
             else Icons.Rounded.CastConnected,
           contentDescription = "Switch TV",
           tint = MaterialTheme.colorScheme.primary,
-          modifier = Modifier.size(20.dp),
+          modifier = Modifier.size(if (ultraNarrowWidth) 18.dp else 20.dp),
         )
       }
     }
@@ -1235,48 +1357,54 @@ private fun RemoteTopTelemetryBar(
 private fun ModeAndKeyboardHeaderRow(
   mode: RemoteInputMode,
   narrowWidth: Boolean = false,
+  modifier: Modifier = Modifier,
   onSwitch: (RemoteInputMode) -> Unit,
   onOpenOttApps: () -> Unit,
 ) {
-  Row(
-    modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = Arrangement.SpaceBetween,
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    InputModeSwitcher(
-      mode = mode,
-      compactPills = narrowWidth,
-      onSwitch = onSwitch,
-    )
-
-    // On-demand OTT Apps Drawer Trigger (OTT apps shown only when requested)
-    TactileKeyButton(
-      onClick = onOpenOttApps,
-      contentDescription = "OTT Apps",
-      shape = RoundedCornerShape(999.dp),
-      containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-      borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-      modifier = Modifier.height(48.dp).testTag("btn_open_ott_apps"),
+  BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+    val veryNarrow = narrowWidth || maxWidth < 330.dp
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
     ) {
-      Row(
-        modifier = Modifier.padding(horizontal = if (narrowWidth) 10.dp else 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+      InputModeSwitcher(
+        mode = mode,
+        compactPills = veryNarrow,
+        onSwitch = onSwitch,
+      )
+
+      Spacer(Modifier.width(if (veryNarrow) 6.dp else 8.dp))
+
+      // On-demand OTT Apps Drawer Trigger (OTT apps shown only when requested)
+      TactileKeyButton(
+        onClick = onOpenOttApps,
+        contentDescription = "OTT Apps",
+        shape = RoundedCornerShape(999.dp),
+        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+        modifier = Modifier.height(48.dp).testTag("btn_open_ott_apps"),
       ) {
-        Icon(
-          imageVector = Icons.Rounded.Apps,
-          contentDescription = "Open OTT Apps",
-          tint = MaterialTheme.colorScheme.primary,
-          modifier = Modifier.size(18.dp),
-        )
-        Text(
-          text = "Apps",
-          style = MaterialTheme.typography.labelLarge,
-          fontWeight = FontWeight.SemiBold,
-          color = MaterialTheme.colorScheme.primary,
-          maxLines = 1,
-          softWrap = false,
-        )
+        Row(
+          modifier = Modifier.padding(horizontal = if (veryNarrow) 10.dp else 14.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(if (veryNarrow) 4.dp else 5.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Apps,
+            contentDescription = "Open OTT Apps",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+          )
+          Text(
+            text = "Apps",
+            style = if (veryNarrow) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            softWrap = false,
+          )
+        }
       }
     }
   }
@@ -1288,71 +1416,75 @@ private fun CompactVoiceQuickStrip(
   onOpenVoiceInput: () -> Unit,
   onTriggerTvAssistant: () -> Unit,
 ) {
-  Row(
-    modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = Arrangement.spacedBy(10.dp),
-  ) {
-    TactileKeyButton(
-      onClick = onOpenVoiceInput,
-      contentDescription = "Voice Command",
-      shape = RoundedCornerShape(16.dp),
-      containerColor =
-        if (isListening) MaterialTheme.colorScheme.primary
-        else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-      borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-      modifier = Modifier.weight(1f).height(48.dp).testTag("btn_voice_mic"),
+  BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    val narrow = maxWidth < 330.dp
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 10.dp),
     ) {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      TactileKeyButton(
+        onClick = onOpenVoiceInput,
+        contentDescription = "Voice Command",
+        shape = RoundedCornerShape(16.dp),
+        containerColor =
+          if (isListening) MaterialTheme.colorScheme.primary
+          else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+        modifier = Modifier.weight(1.15f).height(48.dp).testTag("btn_voice_mic"),
       ) {
-        Icon(
-          imageVector = Icons.Rounded.Mic,
-          contentDescription = "Voice Command Microphone",
-          tint =
-            if (isListening) MaterialTheme.colorScheme.onPrimary
-            else MaterialTheme.colorScheme.primary,
-          modifier = Modifier.size(19.dp),
-        )
-        Text(
-          text = if (isListening) "Listening…" else "Voice Command",
-          style = MaterialTheme.typography.labelLarge,
-          fontWeight = FontWeight.SemiBold,
-          color =
-            if (isListening) MaterialTheme.colorScheme.onPrimary
-            else MaterialTheme.colorScheme.onSurface,
-          maxLines = 1,
-          softWrap = false,
-        )
+        Row(
+          modifier = Modifier.padding(horizontal = if (narrow) 6.dp else 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(if (narrow) 4.dp else 6.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Mic,
+            contentDescription = "Voice Command Microphone",
+            tint =
+              if (isListening) MaterialTheme.colorScheme.onPrimary
+              else MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+          )
+          Text(
+            text = if (isListening) "Listening…" else if (narrow) "Voice" else "Voice Command",
+            style = if (narrow) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color =
+              if (isListening) MaterialTheme.colorScheme.onPrimary
+              else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
       }
-    }
 
-    TactileKeyButton(
-      onClick = onTriggerTvAssistant,
-      contentDescription = "TV Assistant",
-      shape = RoundedCornerShape(16.dp),
-      containerColor = MaterialTheme.colorScheme.surface,
-      borderColor = MaterialTheme.colorScheme.outlineVariant,
-      modifier = Modifier.height(48.dp).testTag("btn_tv_voice_assist"),
-    ) {
-      Row(
-        modifier = Modifier.padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      TactileKeyButton(
+        onClick = onTriggerTvAssistant,
+        contentDescription = "TV Assistant",
+        shape = RoundedCornerShape(16.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        borderColor = MaterialTheme.colorScheme.outlineVariant,
+        modifier = Modifier.weight(0.85f).height(48.dp).testTag("btn_tv_voice_assist"),
       ) {
-        Icon(
-          imageVector = Icons.Rounded.Tv,
-          contentDescription = "TV Assistant",
-          tint = MaterialTheme.colorScheme.primary,
-          modifier = Modifier.size(18.dp),
-        )
-        Text(
-          text = "Assistant",
-          style = MaterialTheme.typography.labelLarge,
-          color = MaterialTheme.colorScheme.onSurface,
-          maxLines = 1,
-          softWrap = false,
-        )
+        Row(
+          modifier = Modifier.padding(horizontal = if (narrow) 6.dp else 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(if (narrow) 4.dp else 6.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Tv,
+            contentDescription = "TV Assistant",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+          )
+          Text(
+            text = "Assistant",
+            style = if (narrow) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
       }
     }
   }
@@ -1507,7 +1639,10 @@ private fun ModePillOption(
         .testTag(testTag),
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = if (compact) 8.dp else 12.dp, vertical = 8.dp),
+      modifier =
+        Modifier
+          .defaultMinSize(minHeight = 40.dp)
+          .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = 5.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 5.dp),
     ) {

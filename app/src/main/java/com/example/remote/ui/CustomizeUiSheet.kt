@@ -213,9 +213,10 @@ fun CustomizeUiSheet(
               style = MaterialTheme.typography.labelMedium,
               color = MaterialTheme.colorScheme.primary,
             )
-            Row(
+            FlowRow(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
               AppThemeMode.entries.forEach { mode ->
                 val selected = uiPrefs.themeMode == mode
@@ -255,7 +256,7 @@ fun CustomizeUiSheet(
                       borderColor = MaterialTheme.colorScheme.outline,
                       selectedBorderColor = MaterialTheme.colorScheme.primary,
                     ),
-                  modifier = Modifier.weight(1f).testTag("pref_theme_mode_${mode.storageKey}"),
+                  modifier = Modifier.testTag("pref_theme_mode_${mode.storageKey}"),
                 )
               }
             }
@@ -280,9 +281,10 @@ fun CustomizeUiSheet(
               style = MaterialTheme.typography.labelMedium,
               color = MaterialTheme.colorScheme.primary,
             )
-            Row(
+            FlowRow(
               modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
+              horizontalArrangement = Arrangement.SpaceEvenly,
+              verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
               RemoteAccentTheme.entries.forEach { theme ->
                 val selected = uiPrefs.accentTheme == theme
@@ -355,9 +357,10 @@ fun CustomizeUiSheet(
               color = MaterialTheme.colorScheme.primary,
             )
 
-            Row(
+            FlowRow(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
               PreferredPadMode.entries.forEach { padMode ->
                 val selected = uiPrefs.defaultPadMode == padMode
@@ -393,7 +396,7 @@ fun CustomizeUiSheet(
                       selectedLabelColor = MaterialTheme.colorScheme.primary,
                       selectedLeadingIconColor = MaterialTheme.colorScheme.primary,
                     ),
-                  modifier = Modifier.weight(1f).testTag("pref_pad_${padMode.storageKey.lowercase()}"),
+                  modifier = Modifier.testTag("pref_pad_${padMode.storageKey.lowercase()}"),
                 )
               }
             }

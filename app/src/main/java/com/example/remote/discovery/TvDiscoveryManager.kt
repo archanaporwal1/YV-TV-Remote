@@ -10,14 +10,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Inet4Address
+import java.net.InetAddress
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
@@ -46,10 +53,12 @@ class TvDiscoveryManager(context: Context) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var resolveQueueChannel: Channel<NsdServiceInfo>? = null
   private var resolveWorkerJob: Job? = null
+  private var mdnsProbeJob: Job? = null
   private var discoveryListener: NsdManager.DiscoveryListener? = null
   private var multicastLock: WifiManager.MulticastLock? = null
   private val activeInfoCallbacks =
-    java.util.concurrent.ConcurrentHashMap<String, NsdManager.ServiceInfoCallback>()
+    ConcurrentHashMap<String, NsdManager.ServiceInfoCallback>()
+  private val pendingRemovalJobs = ConcurrentHashMap<String, Job>()
   private val callbackExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
   @Synchronized
@@ -66,7 +75,7 @@ class TvDiscoveryManager(context: Context) {
 
     val channel = Channel<NsdServiceInfo>(Channel.UNLIMITED)
     resolveQueueChannel = channel
-    val queuedServices = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    val queuedServices = ConcurrentHashMap.newKeySet<String>()
 
     resolveWorkerJob =
       scope.launch {
@@ -75,6 +84,17 @@ class TvDiscoveryManager(context: Context) {
           if (resolved != null) {
             upsertDiscoveredTv(resolved)
           }
+        }
+      }
+
+    // Wake sleepy TVs immediately with a lightweight active mDNS PTR query burst
+    mdnsProbeJob?.cancel()
+    mdnsProbeJob =
+      scope.launch {
+        sendMdnsPtrProbe()
+        delay(MDNS_SECOND_PROBE_DELAY_MS)
+        if (isActive && _isScanning.value) {
+          sendMdnsPtrProbe()
         }
       }
 
@@ -88,6 +108,9 @@ class TvDiscoveryManager(context: Context) {
           runCatching {
             val type = service.serviceType.orEmpty()
             val name = service.serviceName.orEmpty()
+            if (name.isNotBlank()) {
+              cancelPendingRemoval(name)
+            }
             if (type.contains(SERVICE_TYPE_MATCH) &&
               name.isNotBlank() &&
               queuedServices.add(name)
@@ -107,9 +130,7 @@ class TvDiscoveryManager(context: Context) {
             if (name.isNotBlank()) {
               queuedServices.remove(name)
               unregisterModernServiceInfoCallback(manager, name)
-              _discoveredTvs.update { current ->
-                current.filterNot { it.serviceName == name }
-              }
+              scheduleRemovalAfterGracePeriod(name)
             }
           }
         }
@@ -146,6 +167,8 @@ class TvDiscoveryManager(context: Context) {
   }
 
   private fun stopScanInternal() {
+    mdnsProbeJob?.cancel()
+    mdnsProbeJob = null
     discoveryListener?.let { listener ->
       try {
         nsdManager?.stopServiceDiscovery(listener)
@@ -160,6 +183,8 @@ class TvDiscoveryManager(context: Context) {
         unregisterModernServiceInfoCallback(manager, key)
       }
     }
+    pendingRemovalJobs.values.forEach { it.cancel() }
+    pendingRemovalJobs.clear()
     runCatching { resolveQueueChannel?.close() }
     resolveQueueChannel = null
     resolveWorkerJob?.cancel()
@@ -168,13 +193,45 @@ class TvDiscoveryManager(context: Context) {
     _isScanning.value = false
   }
 
+  private fun cancelPendingRemoval(serviceName: String) {
+    pendingRemovalJobs.remove(serviceName)?.cancel()
+  }
+
+  private fun scheduleRemovalAfterGracePeriod(serviceName: String) {
+    pendingRemovalJobs.remove(serviceName)?.cancel()
+    val job =
+      scope.launch {
+        delay(SERVICE_LOST_GRACE_MS)
+        _discoveredTvs.update { current ->
+          current.filterNot { it.serviceName == serviceName }
+        }
+        pendingRemovalJobs.remove(serviceName)
+      }
+    pendingRemovalJobs[serviceName] = job
+  }
+
   private fun upsertDiscoveredTv(resolved: DiscoveredTv) {
+    if (resolved.serviceName.isNotBlank()) {
+      cancelPendingRemoval(resolved.serviceName)
+    }
     _discoveredTvs.update { current ->
       val filtered =
         current.filterNot {
           it.ipAddress == resolved.ipAddress || it.serviceName == resolved.serviceName
         }
       (filtered + resolved).sortedBy { it.displayName.lowercase() }
+    }
+  }
+
+  private fun sendMdnsPtrProbe() {
+    runCatching {
+      val queryBytes = buildMdnsPtrQueryPacket(MDNS_SERVICE_QUERY_NAME)
+      val multicastAddr = InetAddress.getByName(MDNS_MULTICAST_GROUP)
+      DatagramSocket().use { udpSocket ->
+        udpSocket.soTimeout = 500
+        val packet = DatagramPacket(queryBytes, queryBytes.size, multicastAddr, MDNS_PORT)
+        udpSocket.send(packet)
+      }
     }
   }
 
@@ -202,9 +259,7 @@ class TvDiscoveryManager(context: Context) {
 
         override fun onServiceLost() {
           runCatching {
-            _discoveredTvs.update { current ->
-              current.filterNot { it.serviceName == serviceName }
-            }
+            scheduleRemovalAfterGracePeriod(serviceName)
           }
         }
 
@@ -333,7 +388,37 @@ class TvDiscoveryManager(context: Context) {
   companion object {
     private const val SERVICE_TYPE = "_androidtvremote2._tcp."
     private const val SERVICE_TYPE_MATCH = "_androidtvremote2._tcp"
-    private const val RESOLVE_TIMEOUT_MS = 4_500L
+    private const val MDNS_SERVICE_QUERY_NAME = "_androidtvremote2._tcp.local"
+    private const val MDNS_MULTICAST_GROUP = "224.0.0.251"
+    private const val MDNS_PORT = 5353
+    private const val MDNS_SECOND_PROBE_DELAY_MS = 220L
+    private const val SERVICE_LOST_GRACE_MS = 2_500L
+    private const val RESOLVE_TIMEOUT_MS = 3_500L
     private const val DEFAULT_REMOTE_PORT = 6466
+
+    internal fun buildMdnsPtrQueryPacket(serviceFqdn: String): ByteArray {
+      val out = ByteArrayOutputStream(64)
+      // Header: ID=0, Flags=0 (Standard Query), QDCOUNT=1, ANCOUNT=0, NSCOUNT=0, ARCOUNT=0
+      out.write(0x00); out.write(0x00)
+      out.write(0x00); out.write(0x00)
+      out.write(0x00); out.write(0x01)
+      out.write(0x00); out.write(0x00)
+      out.write(0x00); out.write(0x00)
+      out.write(0x00); out.write(0x00)
+      // QNAME labels
+      serviceFqdn.trimEnd('.').split('.').forEach { label ->
+        val bytes = label.toByteArray(Charsets.UTF_8)
+        if (bytes.isNotEmpty() && bytes.size <= 63) {
+          out.write(bytes.size)
+          out.write(bytes)
+        }
+      }
+      out.write(0x00) // Root label
+      // QTYPE = PTR (12)
+      out.write(0x00); out.write(0x0C)
+      // QCLASS = IN (1)
+      out.write(0x00); out.write(0x01)
+      return out.toByteArray()
+    }
   }
 }

@@ -2824,6 +2824,257 @@ class ExampleRobolectricTest {
     org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     serverThread.join(1_500L)
   }
+
+  @Test
+  fun `remote client measures RTT latency telemetry, TCP reachability probe detects open ports, and mDNS PTR query builds valid DNS packet`() {
+    kotlinx.coroutines.runBlocking {
+      val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+
+      // 1. Verify active mDNS PTR query packet structure (RFC 6762)
+      val packet =
+        com.example.remote.discovery.TvDiscoveryManager.buildMdnsPtrQueryPacket(
+          "_androidtvremote2._tcp.local"
+        )
+      assertTrue("mDNS query packet too short", packet.size >= 38)
+      assertEquals(0, packet[4].toInt())
+      assertEquals(1, packet[5].toInt()) // QDCOUNT = 1
+      val len = packet.size
+      assertEquals(0x00, packet[len - 4].toInt() and 0xFF)
+      assertEquals(0x0C, packet[len - 3].toInt() and 0xFF) // QTYPE PTR (12)
+      assertEquals(0x00, packet[len - 2].toInt() and 0xFF)
+      assertEquals(0x01, packet[len - 1].toInt() and 0xFF) // QCLASS IN (1)
+
+      // 2. Verify WifiNetworkBinder fast TCP reachability probe on open vs closed ports
+      val probeServer = java.net.ServerSocket(0)
+      val probePort = probeServer.localPort
+      assertTrue(
+        com.example.remote.protocol.WifiNetworkBinder.isHostTcpReachable(
+          context = app,
+          host = "127.0.0.1",
+          port = probePort,
+          timeoutMs = 300,
+        )
+      )
+      probeServer.close()
+      assertFalse(
+        com.example.remote.protocol.WifiNetworkBinder.isHostTcpReachable(
+          context = app,
+          host = "127.0.0.1",
+          port = probePort,
+          timeoutMs = 200,
+        )
+      )
+
+      // 3. Verify RemoteControlClient populates connectionLatencyMs on handshake + ping/pong and clears on disconnect
+      val certManager = CertificateManager(app)
+      val serverKeyStore = certManager.ensureClientIdentity()
+      val kmf =
+        javax.net.ssl.KeyManagerFactory.getInstance(
+          javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()
+        ).apply {
+          init(serverKeyStore, "yvtv_remote_keystore_pass".toCharArray())
+        }
+      val trustAll =
+        object : javax.net.ssl.X509TrustManager {
+          override fun checkClientTrusted(
+            chain: Array<out java.security.cert.X509Certificate>?,
+            authType: String?,
+          ) {}
+          override fun checkServerTrusted(
+            chain: Array<out java.security.cert.X509Certificate>?,
+            authType: String?,
+          ) {}
+          override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+        }
+      val serverSslContext =
+        javax.net.ssl.SSLContext.getInstance("TLS").apply {
+          init(kmf.keyManagers, arrayOf<javax.net.ssl.TrustManager>(trustAll), null)
+        }
+      val serverSocket =
+        (serverSslContext.serverSocketFactory.createServerSocket(0) as javax.net.ssl.SSLServerSocket)
+          .apply { needClientAuth = false }
+
+      val pongSentLatch = java.util.concurrent.CountDownLatch(1)
+      val serverThread =
+        Thread {
+          try {
+            val client = serverSocket.accept() as javax.net.ssl.SSLSocket
+            client.startHandshake()
+            val cfg =
+              com.example.proto.remote.RemoteMessage.newBuilder()
+                .setRemoteConfigure(
+                  com.example.proto.remote.RemoteConfigure.newBuilder().setCode1(622).build()
+                )
+                .build()
+            com.example.remote.protocol.DelimitedStreamHelper.writeMessage(client.outputStream, cfg)
+
+            val input = client.inputStream
+            while (!client.isClosed) {
+              val bytes = com.example.remote.protocol.DelimitedStreamHelper.readDelimitedBytes(input) ?: break
+              val msg = com.example.proto.remote.RemoteMessage.parseFrom(bytes)
+              if (msg.hasRemotePingRequest()) {
+                Thread.sleep(15L)
+                val pong =
+                  com.example.proto.remote.RemoteMessage.newBuilder()
+                    .setRemotePingResponse(
+                      com.example.proto.remote.RemotePingResponse.newBuilder()
+                        .setVal1(msg.remotePingRequest.val1)
+                        .build()
+                    )
+                    .build()
+                com.example.remote.protocol.DelimitedStreamHelper.writeMessage(client.outputStream, pong)
+                pongSentLatch.countDown()
+              }
+            }
+            client.close()
+          } catch (_: Throwable) {
+          } finally {
+            try { serverSocket.close() } catch (_: Exception) {}
+          }
+        }.apply { start() }
+
+      val client =
+        com.example.remote.protocol.RemoteControlClient(
+          certificateManager = certManager,
+          appContext = app,
+          keepaliveIntervalMs = 70L,
+          socketReadTimeoutMs = 150,
+          staleConnectionTimeoutMs = 2_000L,
+        )
+      client.connect("127.0.0.1", serverSocket.localPort)
+
+      assertTrue(pongSentLatch.await(3, java.util.concurrent.TimeUnit.SECONDS))
+      val deadline = System.currentTimeMillis() + 2_000L
+      while (System.currentTimeMillis() < deadline && client.connectionLatencyMs.value == null) {
+        kotlinx.coroutines.delay(15L)
+      }
+      val measuredLatency = client.connectionLatencyMs.value
+      assertNotNull("Expected live latency telemetry", measuredLatency)
+      assertTrue("Expected positive latency, got $measuredLatency", (measuredLatency ?: 0) >= 1)
+
+      client.disconnect()
+      assertEquals(null, client.connectionLatencyMs.value)
+      serverThread.join(1_500L)
+    }
+  }
+
+  @Test
+  fun `viewModel auto-heals connection immediately when mDNS discovery reveals a new DHCP IP for the active TV`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val certManager = CertificateManager(app)
+    val serverKeyStore = certManager.ensureClientIdentity()
+    val kmf =
+      javax.net.ssl.KeyManagerFactory.getInstance(
+        javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()
+      ).apply {
+        init(serverKeyStore, "yvtv_remote_keystore_pass".toCharArray())
+      }
+    val trustAll =
+      object : javax.net.ssl.X509TrustManager {
+        override fun checkClientTrusted(
+          chain: Array<out java.security.cert.X509Certificate>?,
+          authType: String?,
+        ) {}
+        override fun checkServerTrusted(
+          chain: Array<out java.security.cert.X509Certificate>?,
+          authType: String?,
+        ) {}
+        override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+      }
+    val serverSslContext =
+      javax.net.ssl.SSLContext.getInstance("TLS").apply {
+        init(kmf.keyManagers, arrayOf<javax.net.ssl.TrustManager>(trustAll), null)
+      }
+    val newServerSocket =
+      (serverSslContext.serverSocketFactory.createServerSocket(0) as javax.net.ssl.SSLServerSocket)
+        .apply { needClientAuth = false }
+
+    val migratedConnectLatch = java.util.concurrent.CountDownLatch(1)
+    val serverThread =
+      Thread {
+        try {
+          val client = newServerSocket.accept() as javax.net.ssl.SSLSocket
+          client.startHandshake()
+          val cfg =
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteConfigure(
+                com.example.proto.remote.RemoteConfigure.newBuilder().setCode1(622).build()
+              )
+              .build()
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(client.outputStream, cfg)
+          migratedConnectLatch.countDown()
+          Thread.sleep(600L)
+          client.close()
+        } catch (_: Throwable) {
+        } finally {
+          try { newServerSocket.close() } catch (_: Exception) {}
+        }
+      }.apply { start() }
+
+    fun pumpMainLooperUntil(timeoutMs: Long = 5_000L, condition: () -> Boolean): Boolean {
+      val mainLooperShadow = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+      val deadline = System.currentTimeMillis() + timeoutMs
+      while (System.currentTimeMillis() < deadline) {
+        mainLooperShadow.idle()
+        if (condition()) return true
+        Thread.sleep(25L)
+        mainLooperShadow.idleFor(java.time.Duration.ofMillis(25))
+      }
+      mainLooperShadow.idle()
+      return condition()
+    }
+
+    // Seed a saved TV pointing at a dead local port so initial connect drops cleanly, then simulate DHCP discovery moving it to newServerSocket.localPort
+    val deadPortSocket = java.net.ServerSocket(0)
+    val oldDeadPort = deadPortSocket.localPort
+    deadPortSocket.close()
+
+    val store = RemotePreferencesStore(app)
+    val saved =
+      store.upsertConnection(
+        profileId = RemotePreferencesStore.DEFAULT_PROFILE_ID,
+        customName = "OLED Living Room",
+        deviceName = "BRAVIA OLED",
+        ipAddress = "127.0.0.1",
+        port = oldDeadPort,
+      )
+    store.setLastConnectedTvId(saved.id)
+
+    val viewModel = com.example.remote.ui.RemoteViewModel(app)
+    assertTrue(
+      "Expected initial connect attempt to closed port to enter auto-heal Connecting or Error, got ${viewModel.uiState.value.connectionStatus}",
+      pumpMainLooperUntil {
+        val status = viewModel.uiState.value.connectionStatus
+        (status is com.example.remote.ui.ConnectionStatus.Connecting && status.isSilentAutoHeal) ||
+          status is com.example.remote.ui.ConnectionStatus.Error
+      },
+    )
+
+    // Discovery reports the same TV name on its new DHCP port
+    viewModel.refreshSavedTvIpsFromDiscovery(
+      listOf(
+        com.example.remote.discovery.DiscoveredTv(
+          serviceName = "BRAVIA OLED",
+          displayName = "BRAVIA OLED",
+          ipAddress = "127.0.0.1",
+          port = newServerSocket.localPort,
+        )
+      )
+    )
+
+    assertTrue(
+      "Expected ViewModel Connected on migrated TV endpoint (latch=${migratedConnectLatch.count}, status=${viewModel.uiState.value.connectionStatus})",
+      pumpMainLooperUntil {
+        migratedConnectLatch.count == 0L &&
+          (viewModel.uiState.value.connectionStatus as? com.example.remote.ui.ConnectionStatus.Connected)?.port ==
+            newServerSocket.localPort
+      },
+    )
+
+    viewModel.disconnect()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    serverThread.join(1_500L)
+  }
 }
 
 

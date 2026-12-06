@@ -101,27 +101,10 @@ class MainActivityLaunchTest {
     composeTestRule.onNodeWithTag("ott_apps_sheet").assertDoesNotExist()
     composeTestRule.onNodeWithTag("shortcut_youtube").assertDoesNotExist()
 
-    // Tapping in-app Search icon immediately pops up Keyboard & Search sheet
-    composeTestRule.onNodeWithTag("btn_tv_search").performScrollTo().performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("keyboard_search_input").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("keyboard_close_button").performClick()
-    composeTestRule.waitForIdle()
-
-    // Open Number Pad & TV Tools sheet -> test digits, CC/Guide, and Open Website/Link on TV
-    composeTestRule.onNodeWithTag("btn_open_numpad").performScrollTo().performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("numpad_sheet").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("numpad_key_7").performScrollTo().performClick()
-    composeTestRule.onNodeWithTag("numpad_key_0").performScrollTo().performClick()
-    composeTestRule.onNodeWithTag("numpad_key_captions").performScrollTo().performClick()
-    composeTestRule.onNodeWithTag("numpad_key_guide").performScrollTo().performClick()
-    composeTestRule.onNodeWithTag("numpad_open_url_input").performScrollTo().performTextInput("imdb.com")
-    composeTestRule.onNodeWithTag("numpad_open_url_button").performScrollTo().performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("numpad_close_button").performScrollTo().performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("numpad_sheet").assertDoesNotExist()
+    // Search, Type, and 123 Number Pad buttons are cleanly removed from the Remote UI
+    composeTestRule.onNodeWithTag("btn_tv_search").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("btn_open_keyboard").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("btn_open_numpad").assertDoesNotExist()
 
     // Switch to Touchpad and back to D-Pad
     composeTestRule.onNodeWithTag("mode_touchpad_button").performScrollTo().performClick()
@@ -152,28 +135,6 @@ class MainActivityLaunchTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("voice_command_sheet")
       .performScrollToNode(hasTestTag("voice_sheet_close_button"))
-    composeTestRule.onNodeWithTag("voice_sheet_close_button").performClick()
-    composeTestRule.waitForIdle()
-
-    // Open Keyboard sheet, test Auto / Direct Keys / IME Sync modes + paste button + typing + search submit + Voice handoff
-    composeTestRule.onNodeWithTag("btn_open_keyboard").performScrollTo().performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("keyboard_search_input").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("keyboard_paste_btn").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("keyboard_mode_auto").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("keyboard_mode_direct").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("keyboard_mode_ime").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("keyboard_mode_auto").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("keyboard_search_input").performTextInput("Stranger Things")
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("keyboard_submit_search").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("keyboard_voice_btn").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("voice_command_sheet").assertIsDisplayed()
     composeTestRule.onNodeWithTag("voice_sheet_close_button").performClick()
     composeTestRule.waitForIdle()
 

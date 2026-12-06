@@ -143,7 +143,6 @@ data class RemoteUiState(
   val showCustomizeUiSheet: Boolean = false,
   val showOttAppsSheet: Boolean = false,
   val showKeyboardSheet: Boolean = false,
-  val showNumberPadSheet: Boolean = false,
   val tvImeState: TvImeState = TvImeState(),
   val tvVolumeState: TvVolumeState = TvVolumeState(),
   val voiceState: VoiceInputUiState = VoiceInputUiState(),
@@ -1321,11 +1320,6 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update { it.copy(showOttAppsSheet = show) }
   }
 
-  fun openNumberPadSheet(show: Boolean) {
-    feedbackManager.trigger(FeedbackCue.NAV_TICK, _uiState.value.settings)
-    _uiState.update { it.copy(showNumberPadSheet = show) }
-  }
-
   fun handleHardwareVolumeKey(isVolumeUp: Boolean): Boolean {
     val state = _uiState.value
     if (!state.settings.hardwareVolumeKeysEnabled) return false
@@ -1352,7 +1346,6 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         }
       _uiState.update {
         it.copy(
-          showNumberPadSheet = if (sent) false else it.showNumberPadSheet,
           statusBannerMessage =
             if (sent) "Opened link on TV"
             else "Connect to your TV to open links on screen.",

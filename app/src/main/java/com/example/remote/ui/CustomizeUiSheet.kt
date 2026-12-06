@@ -36,7 +36,6 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewWeek
@@ -432,19 +431,6 @@ fun CustomizeUiSheet(
               style = MaterialTheme.typography.labelMedium,
               color = MaterialTheme.colorScheme.primary,
             )
-
-            FeatureToggleRow(
-              icon = Icons.Rounded.Search,
-              title = "Search & Keyboard Bar",
-              subtitle = "Quick TV voice/text search and mobile keyboard icons",
-              checked = uiPrefs.showQuickSearchBar,
-              testTag = "pref_show_search_switch",
-              onCheckedChange = { enabled ->
-                onUpdatePreferences { it.copy(showQuickSearchBar = enabled) }
-              },
-            )
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             FeatureToggleRow(
               icon = Icons.Rounded.ViewWeek,

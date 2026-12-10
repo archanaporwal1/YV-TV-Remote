@@ -181,6 +181,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   private var connectionStabilityJob: Job? = null
   private var reachabilityProbeJob: Job? = null
   private var discoveryBurstJob: Job? = null
+  private var wifiPresenceMonitorJob: Job? = null
   private var ottLaunchJob: Job? = null
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
   private var hasSeenInitialNetworkCallback = false
@@ -215,6 +216,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     registerNetworkCallback()
     probeSavedTvsReachability()
     attemptAutoReconnectIfEnabled()
+    startWifiPresenceMonitor()
   }
 
   private fun observeConnectionLatency() {
@@ -822,6 +824,25 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             onWifiNetworkReadyOrChanged(resetPauseAndCounters = recoveredFromLoss || linkChanged)
           }
 
+          override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            if (!networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return
+            val recoveredFromLoss = sawWifiLost || !_uiState.value.isWifiConnected
+            sawWifiLost = false
+            val newSig = WifiNetworkBinder.buildLinkSignature(cm.getLinkProperties(network))
+            val linkChanged =
+              newSig.isNotEmpty() && lastWifiLinkSignature.isNotEmpty() && newSig != lastWifiLinkSignature
+            if (newSig.isNotEmpty()) {
+              lastWifiLinkSignature = newSig
+            }
+            _uiState.update { it.copy(isWifiConnected = true) }
+            if (recoveredFromLoss || linkChanged) {
+              probeSavedTvsReachability()
+              if (hasSeenInitialNetworkCallback) {
+                onWifiNetworkReadyOrChanged(resetPauseAndCounters = true)
+              }
+            }
+          }
+
           override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
             val newSig = WifiNetworkBinder.buildLinkSignature(linkProperties)
             if (newSig.isEmpty() || newSig == lastWifiLinkSignature) return
@@ -944,15 +965,23 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
         val currentState = _uiState.value
         val err = currentState.connectionStatus as? ConnectionStatus.Error
+        val currentTargetIp =
+          (currentState.connectionStatus as? ConnectionStatus.Connecting)?.ipAddress
+            ?: lastActiveTarget?.ipAddress
+        val hasReachableAlternativeWhileHealing =
+          currentState.connectionStatus is ConnectionStatus.Connecting &&
+            silentAutoHealInProgress &&
+            reachableIds.isNotEmpty() &&
+            currentState.savedConnections.none { it.id in reachableIds && it.ipAddress == currentTargetIp }
         if (
           reachableIds.isNotEmpty() &&
           isAppInForeground &&
           !userManuallyDisconnected &&
-          !autoReconnectPaused &&
           err?.isRapidDropLoop != true &&
           currentState.settings.autoReconnectEnabled &&
           (currentState.connectionStatus is ConnectionStatus.Disconnected ||
-            currentState.connectionStatus is ConnectionStatus.Error)
+            currentState.connectionStatus is ConnectionStatus.Error ||
+            hasReachableAlternativeWhileHealing)
         ) {
           val lastId = prefsStore.getLastConnectedTvId()
           val onlineSaved =
@@ -961,9 +990,12 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
                 .filter { it.id in reachableIds }
                 .maxByOrNull { it.lastConnectedAt }
           if (onlineSaved != null) {
+            autoReconnectPaused = false
+            unexpectedDisconnectRetryCount = 0
             scheduleSilentReconnect(
               target = resolveFresherTarget(onlineSaved.toPendingTarget()) ?: onlineSaved.toPendingTarget(),
               delayMs = 0L,
+              forceRestart = hasReachableAlternativeWhileHealing,
             )
           }
         }
@@ -986,6 +1018,8 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     wasBackgroundedSinceLastForeground = true
     backgroundedAtMs = System.currentTimeMillis()
     releaseHeldKeyIfNeeded()
+    wifiPresenceMonitorJob?.cancel()
+    wifiPresenceMonitorJob = null
     discoveryBurstJob?.cancel()
     discoveryBurstJob = null
     if (!hubRequestedDiscovery) {
@@ -999,6 +1033,10 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     backgroundedAtMs = timestampMs
   }
 
+  internal fun simulateSocketSilenceForTest(ageMs: Long = WAKE_STALE_SILENCE_MS + 500L) {
+    remoteClient.forceLastInboundAgeForTest(ageMs)
+  }
+
   fun onAppForegrounded() {
     isAppInForeground = true
     val elapsedBgMs =
@@ -1007,6 +1045,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     val wasActuallyBackgrounded = wasBackgroundedSinceLastForeground || elapsedBgMs > 0L
     wasBackgroundedSinceLastForeground = false
     backgroundedAtMs = 0L
+    startWifiPresenceMonitor()
     probeSavedTvsReachability()
 
     val state = _uiState.value
@@ -1023,7 +1062,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       unexpectedDisconnectRetryCount = 0
       rapidDropCount = 0
     }
-    if (state.connectionStatus is ConnectionStatus.Connecting) return
+    if (state.connectionStatus is ConnectionStatus.Connecting && !wasActuallyBackgrounded) return
 
     val rawTarget = lastActiveTarget ?: pendingTarget ?: resolveLastSavedTarget(state)
     if (rawTarget == null) {
@@ -1066,6 +1105,35 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         }
       }
     }
+  }
+
+  private fun startWifiPresenceMonitor() {
+    if (wifiPresenceMonitorJob?.isActive == true) return
+    wifiPresenceMonitorJob =
+      viewModelScope.launch(safeCoroutineHandler) {
+        while (isAppInForeground) {
+          delay(WIFI_PRESENCE_POLL_INTERVAL_MS)
+          if (!isAppInForeground) break
+          val state = _uiState.value
+          if (userManuallyDisconnected || !state.settings.autoReconnectEnabled) continue
+          if (state.savedConnections.isEmpty()) continue
+          val status = state.connectionStatus
+          if (
+            status is ConnectionStatus.Connected ||
+            status is ConnectionStatus.Connecting ||
+            status is ConnectionStatus.Pairing
+          ) {
+            continue
+          }
+          if ((status as? ConnectionStatus.Error)?.isRapidDropLoop == true) continue
+          if (WifiNetworkBinder.isWifiTransportAvailable(getApplication())) {
+            probeSavedTvsReachability()
+            if (discoveryBurstJob?.isActive != true && !hubRequestedDiscovery) {
+              triggerDiscoveryBurstIfNeeded(durationMs = 8_000L)
+            }
+          }
+        }
+      }
   }
 
   private fun resolveLastSavedTv(state: RemoteUiState): SavedTvConnection? {
@@ -1859,7 +1927,26 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     ottLaunchJob?.cancel()
     ottLaunchJob =
       viewModelScope.launch(safeCoroutineHandler) {
-        if (!ensureConnectedForCommand(userInitiated = true)) {
+        val genBeforeCheck = remoteClient.currentSessionGeneration()
+        val wasHealthy = remoteClient.isConnectionHealthy()
+        val aliveOrUnneeded =
+          if (wasHealthy) {
+            remoteClient.ensureAliveIfStale(WAKE_STALE_SILENCE_MS, PRE_SEND_PING_TIMEOUT_MS)
+          } else {
+            false
+          }
+        val ready =
+          if (wasHealthy && aliveOrUnneeded) {
+            true
+          } else {
+            val stillSameGen = remoteClient.currentSessionGeneration() == genBeforeCheck
+            ensureConnectedForCommand(
+              staleSessionGeneration = if (wasHealthy) genBeforeCheck else null,
+              forceReconnect = wasHealthy && stillSameGen,
+              userInitiated = true,
+            )
+          }
+        if (!ready) {
           _uiState.update {
             it.copy(
               statusBannerMessage =
@@ -1905,9 +1992,14 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     userInitiated: Boolean = true,
   ): Boolean {
     val initialHealthy = remoteClient.isConnectionHealthy()
-    val alreadyRefreshedSinceStale =
-      staleSessionGeneration != null && remoteClient.currentSessionGeneration() != staleSessionGeneration
-    if (!forceReconnect && initialHealthy && (staleSessionGeneration == null || alreadyRefreshedSinceStale)) {
+    val canReuseInitial =
+      initialHealthy &&
+        if (staleSessionGeneration != null) {
+          remoteClient.currentSessionGeneration() != staleSessionGeneration
+        } else {
+          !forceReconnect
+        }
+    if (canReuseInitial) {
       return true
     }
     if (userInitiated) {
@@ -1947,9 +2039,14 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         false
       } else {
         val currentHealthy = remoteClient.isConnectionHealthy()
-        val refreshedInsideLock =
-          staleSessionGeneration == null || remoteClient.currentSessionGeneration() != staleSessionGeneration
-        if (!forceReconnect && currentHealthy && refreshedInsideLock) {
+        val canReuseInsideLock =
+          currentHealthy &&
+            if (staleSessionGeneration != null) {
+              remoteClient.currentSessionGeneration() != staleSessionGeneration
+            } else {
+              !forceReconnect
+            }
+        if (canReuseInsideLock) {
           true
         } else {
           if (userInitiated) {
@@ -1995,6 +2092,24 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   ): Boolean {
     val wasHealthyBeforeAction = remoteClient.isConnectionHealthy()
     val generationBeforeAction = remoteClient.currentSessionGeneration()
+    if (wasHealthyBeforeAction) {
+      val alive = remoteClient.ensureAliveIfStale(WAKE_STALE_SILENCE_MS, PRE_SEND_PING_TIMEOUT_MS)
+      if (!alive) {
+        if (!userInitiated && autoReconnectPaused) return false
+        val stillSameGen = remoteClient.currentSessionGeneration() == generationBeforeAction
+        return if (
+          ensureConnectedForCommand(
+            staleSessionGeneration = generationBeforeAction,
+            forceReconnect = stillSameGen,
+            userInitiated = userInitiated,
+          )
+        ) {
+          action()
+        } else {
+          false
+        }
+      }
+    }
     if (action()) return true
     if (!userInitiated && autoReconnectPaused) return false
     val staleGen = if (wasHealthyBeforeAction) generationBeforeAction else null
@@ -2423,6 +2538,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     super.onCleared()
     releaseHeldKeyIfNeeded()
     ottLaunchJob?.cancel()
+    wifiPresenceMonitorJob?.cancel()
     reachabilityProbeJob?.cancel()
     discoveryBurstJob?.cancel()
     connectionStabilityJob?.cancel()
@@ -2449,8 +2565,10 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     private const val MAX_RAPID_DROP_CYCLES = 3
     private const val MAX_AUTO_RECONNECT_ATTEMPTS = 6
     private val AUTO_RECONNECT_BACKOFF_MS = longArrayOf(500L, 1_000L, 2_000L, 4_000L, 8_000L, 10_000L)
-    private const val RECONNECT_BEFORE_RETRY_TIMEOUT_MS = 5_000L
+    private const val RECONNECT_BEFORE_RETRY_TIMEOUT_MS = 8_500L
+    private const val PRE_SEND_PING_TIMEOUT_MS = 320L
     private const val LAN_REACHABILITY_PROBE_TIMEOUT_MS = 450
+    private const val WIFI_PRESENCE_POLL_INTERVAL_MS = 8_000L
     private const val WAKE_DISCOVERY_BURST_MS = 18_000L
     internal const val BACKGROUND_PROACTIVE_RECONNECT_MS = 2_000L
     internal const val WAKE_STALE_SILENCE_MS = 6_000L

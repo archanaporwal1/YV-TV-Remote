@@ -124,6 +124,8 @@ class MainActivityLaunchTest {
     composeTestRule.onNodeWithTag("btn_voice_mic").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("voice_command_sheet").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("voice_orb_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("voice_mic_toggle_button").assertDoesNotExist()
     composeTestRule.onNodeWithTag("voice_tv_assistant_button").assertDoesNotExist()
     composeTestRule.onNodeWithTag("voice_grant_permission_button").assertDoesNotExist()
     composeTestRule.onNodeWithTag("voice_command_sheet")

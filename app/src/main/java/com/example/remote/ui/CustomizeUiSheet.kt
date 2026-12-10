@@ -504,7 +504,7 @@ fun CustomizeUiSheet(
                 verticalAlignment = Alignment.CenterVertically,
               ) {
                 Text(
-                  text = "STREAMING APPS & GRID",
+                  text = "STREAMING APPS",
                   style = MaterialTheme.typography.labelMedium,
                   color = MaterialTheme.colorScheme.primary,
                 )

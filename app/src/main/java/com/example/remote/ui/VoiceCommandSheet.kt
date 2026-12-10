@@ -16,12 +16,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -37,10 +35,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,6 +43,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -66,7 +63,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 private data class QuickVoicePrompt(
@@ -163,68 +159,84 @@ fun VoiceCommandSheet(
 
       // Animated Microphone Orb
       item(key = "orb") {
-        Box(
-          contentAlignment = Alignment.Center,
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(6.dp),
           modifier = Modifier.padding(vertical = 2.dp),
         ) {
-          val primary = MaterialTheme.colorScheme.primary
-          if (voiceState.isListening) {
-            ListeningOrbPulseHalo(primary = primary, rmsScale = rmsScale)
-          } else {
-            Box(
-              modifier =
-                Modifier
-                  .size(88.dp)
-                  .clip(CircleShape)
-                  .background(
-                    Brush.radialGradient(
-                      colors = listOf(primary.copy(alpha = 0.16f), Color.Transparent)
-                    )
-                  ),
-            )
-          }
-          Surface(
-            color =
-              if (voiceState.isListening) MaterialTheme.colorScheme.primary
-              else MaterialTheme.colorScheme.primaryContainer,
-            shape = CircleShape,
-            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
-            modifier =
-              Modifier
-                .size(64.dp)
-                .clip(CircleShape)
-                .clickable {
-                  runCatching {
-                    when {
-                      !hasMicPermission -> onRequestMicPermission()
-                      voiceState.isListening -> onStopListening()
-                      else -> onStartListening()
-                    }
-                  }
-                }
-                .testTag("voice_orb_button"),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector =
-                  when {
-                    !hasMicPermission -> Icons.Rounded.MicOff
-                    voiceState.isListening -> Icons.Rounded.Stop
-                    else -> Icons.Rounded.Mic
-                  },
-                contentDescription =
-                  when {
-                    !hasMicPermission -> "Enable microphone permission"
-                    voiceState.isListening -> "Stop listening"
-                    else -> "Tap microphone to speak"
-                  },
-                tint =
-                  if (voiceState.isListening) MaterialTheme.colorScheme.onPrimary
-                  else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(34.dp),
+          Box(contentAlignment = Alignment.Center) {
+            val primary = MaterialTheme.colorScheme.primary
+            if (voiceState.isListening) {
+              ListeningOrbPulseHalo(primary = primary, rmsScale = rmsScale)
+            } else {
+              Box(
+                modifier =
+                  Modifier
+                    .size(88.dp)
+                    .clip(CircleShape)
+                    .background(
+                      Brush.radialGradient(
+                        colors = listOf(primary.copy(alpha = 0.16f), Color.Transparent)
+                      )
+                    ),
               )
             }
+            Surface(
+              color =
+                if (voiceState.isListening) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.primaryContainer,
+              shape = CircleShape,
+              border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+              modifier =
+                Modifier
+                  .size(64.dp)
+                  .clip(CircleShape)
+                  .clickable {
+                    runCatching {
+                      when {
+                        !hasMicPermission -> onRequestMicPermission()
+                        voiceState.isListening -> onStopListening()
+                        else -> onStartListening()
+                      }
+                    }
+                  }
+                  .testTag("voice_orb_button"),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  imageVector =
+                    when {
+                      !hasMicPermission -> Icons.Rounded.MicOff
+                      voiceState.isListening -> Icons.Rounded.Stop
+                      else -> Icons.Rounded.Mic
+                    },
+                  contentDescription =
+                    when {
+                      !hasMicPermission -> "Enable microphone permission"
+                      voiceState.isListening -> "Stop listening"
+                      else -> "Tap microphone to speak"
+                    },
+                  tint =
+                    if (voiceState.isListening) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(34.dp),
+                )
+              }
+            }
           }
+          Text(
+            text =
+              when {
+                !hasMicPermission -> "Tap Mic to Grant Permission"
+                voiceState.isListening -> "Tap to Stop Listening"
+                else -> "Tap Mic to Speak"
+              },
+            style = MaterialTheme.typography.labelMedium,
+            color =
+              if (voiceState.isListening) MaterialTheme.colorScheme.error
+              else MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Medium,
+          )
         }
       }
 
@@ -302,49 +314,6 @@ fun VoiceCommandSheet(
         }
       }
 
-      // Primary Voice Action Button
-      item(key = "primary_actions") {
-        Button(
-          onClick = {
-            runCatching {
-              when {
-                !hasMicPermission -> onRequestMicPermission()
-                voiceState.isListening -> onStopListening()
-                else -> onStartListening()
-              }
-            }
-          },
-          colors =
-            ButtonDefaults.buttonColors(
-              containerColor =
-                if (voiceState.isListening) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.primary,
-              contentColor =
-                if (voiceState.isListening) MaterialTheme.colorScheme.onError
-                else MaterialTheme.colorScheme.onPrimary,
-            ),
-          contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("voice_mic_toggle_button"),
-        ) {
-          Icon(
-            imageVector = if (voiceState.isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
-            contentDescription = null,
-            modifier = Modifier.size(18.dp),
-          )
-          Spacer(Modifier.width(6.dp))
-          Text(
-            text =
-              when {
-                !hasMicPermission -> "Grant Mic Permission"
-                voiceState.isListening -> "Stop Listening"
-                else -> "Tap to Speak"
-              },
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-      }
-
       // Quick Voice Command Chips
       item(key = "quick_prompts") {
         Column(
@@ -358,11 +327,11 @@ fun VoiceCommandSheet(
           )
           LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(quickVoicePrompts, key = { it.tag }) { item ->
-              AssistChip(
+              SuggestionChip(
                 onClick = { onRunVoiceCommandText(item.phrase) },
                 label = { Text(item.phrase, maxLines = 1, softWrap = false) },
                 colors =
-                  AssistChipDefaults.assistChipColors(
+                  SuggestionChipDefaults.suggestionChipColors(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     labelColor = MaterialTheme.colorScheme.onSurface,
                   ),

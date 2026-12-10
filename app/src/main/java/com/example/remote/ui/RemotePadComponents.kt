@@ -1229,8 +1229,6 @@ fun StreamingShortcutsGrid(
             Text(
               text =
                 when {
-                  onOpenCustomize != null && onAddOttApp != null ->
-                    "Tap Customize UI or Add App to pick your favorite OTT apps."
                   onAddOttApp != null ->
                     "Tap Add App to add streaming shortcuts, or enable apps in Customize UI."
                   else ->

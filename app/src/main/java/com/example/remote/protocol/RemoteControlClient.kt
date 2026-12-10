@@ -121,6 +121,7 @@ class RemoteControlClient(
   val connectionLatencyMs: StateFlow<Int?> = _connectionLatencyMs.asStateFlow()
 
   private val writeMutex = Mutex()
+  private val pingCheckMutex = Mutex()
   private val appLinkLaunchMutex = Mutex()
   private var scope: CoroutineScope? = null
   private var readerJob: Job? = null
@@ -163,6 +164,25 @@ class RemoteControlClient(
   fun isStale(maxSilenceMs: Long): Boolean {
     if (!isConnectionHealthy()) return true
     return millisSinceLastInbound() > maxSilenceMs
+  }
+
+  internal fun forceLastInboundAgeForTest(ageMs: Long) {
+    lastInboundAtMs = System.currentTimeMillis() - ageMs
+  }
+
+  suspend fun ensureAliveIfStale(maxSilenceMs: Long, pingTimeoutMs: Long = 350L): Boolean {
+    if (!isConnectionHealthy()) return false
+    if (!isStale(maxSilenceMs)) return true
+    if (!supportsActivePingCheck()) return true
+    return pingCheckMutex.withLock {
+      if (!isConnectionHealthy()) {
+        false
+      } else if (!isStale(maxSilenceMs)) {
+        true
+      } else {
+        verifyLivenessWithPing(pingTimeoutMs)
+      }
+    }
   }
 
   suspend fun connect(host: String, port: Int = DEFAULT_REMOTE_PORT) {
@@ -269,16 +289,24 @@ class RemoteControlClient(
       val silentMs = System.currentTimeMillis() - lastInboundAtMs
 
       // Real Android TV Remote v2 servers send RemotePingRequest every ~5s.
-      // When the server drives heartbeats, never spam unsolicited client pings;
-      // only fail if the server goes completely silent past the stale timeout.
+      // When the server drives heartbeats, never spam unsolicited client pings while inbound
+      // traffic is flowing; if the TV goes silent for >= keepaliveIntervalMs, probe cleanly
+      // so TV sleep/Wi-Fi drop is detected without waiting the full stale timeout.
       if (serverSendsPings) {
-        if (silentMs >= staleConnectionTimeoutMs) {
+        if (
+          silentMs >= staleConnectionTimeoutMs ||
+          (unansweredClientPings.get() >= MIN_UNANSWERED_PINGS_FOR_STALE &&
+            silentMs >= keepaliveIntervalMs * 2)
+        ) {
           if (sessionScope.isActive && socket === sslSocket) {
             emitSessionEvent(
               SessionEvent.ConnectionLost("TV heartbeat timed out after ${silentMs}ms of silence.")
             )
             cleanupSocketOnly(expectedSocket = sslSocket)
           }
+          break
+        }
+        if (silentMs >= keepaliveIntervalMs && !sendKeepalivePing(sslSocket)) {
           break
         }
         continue
@@ -358,8 +386,15 @@ class RemoteControlClient(
             if (_sessionEvent.value is SessionEvent.Connected) {
               val silentMs = System.currentTimeMillis() - lastInboundAtMs
               if (serverSendsPings) {
-                if (silentMs >= staleConnectionTimeoutMs) {
+                if (
+                  silentMs >= staleConnectionTimeoutMs ||
+                  (unansweredClientPings.get() >= MIN_UNANSWERED_PINGS_FOR_STALE &&
+                    silentMs >= keepaliveIntervalMs * 2)
+                ) {
                   throw IOException("TV heartbeat timed out after ${silentMs}ms of silence.")
+                }
+                if (silentMs >= keepaliveIntervalMs && !sendKeepalivePing(sslSocket)) {
+                  break
                 }
               } else {
                 if (

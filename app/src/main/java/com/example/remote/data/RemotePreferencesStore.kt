@@ -33,8 +33,6 @@ data class AppSettings(
   val soundVolume: Float = 0.7f,
   val hardwareVolumeKeysEnabled: Boolean = true,
   val autoReconnectEnabled: Boolean = true,
-  val autoCheckUpdates: Boolean = true,
-  val releaseRepoOverride: String = "",
 )
 
 enum class PreferredPadMode(val storageKey: String) {
@@ -58,7 +56,6 @@ data class RemoteUiPreferences(
   val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
   val accentTheme: RemoteAccentTheme = RemoteAccentTheme.ELECTRIC_CYAN,
   val compactMode: Boolean = false,
-  val showQuickSearchBar: Boolean = true,
   val showNavigationRow: Boolean = true,
   val showVolumeAndChannel: Boolean = true,
   val showMediaTransport: Boolean = true,
@@ -76,20 +73,18 @@ data class RemoteUiPreferences(
   fun matchingPresetOrNull(): UiLayoutPreset? =
     when {
       !compactMode &&
-        showQuickSearchBar &&
         showNavigationRow &&
         showVolumeAndChannel &&
         showMediaTransport &&
         !showStreamingShortcuts -> UiLayoutPreset.FULL
 
       compactMode &&
-        !showQuickSearchBar &&
         showNavigationRow &&
         showVolumeAndChannel &&
         !showMediaTransport &&
         !showStreamingShortcuts -> UiLayoutPreset.MINIMAL
 
-      showQuickSearchBar &&
+      compactMode &&
         showNavigationRow &&
         showVolumeAndChannel &&
         showMediaTransport &&
@@ -262,8 +257,6 @@ class RemotePreferencesStore(context: Context) {
       soundVolume = prefs.getFloat(KEY_SOUND_VOLUME, 0.7f).coerceIn(0f, 1f),
       hardwareVolumeKeysEnabled = prefs.getBoolean(KEY_HARDWARE_VOLUME_KEYS, true),
       autoReconnectEnabled = prefs.getBoolean(KEY_AUTO_RECONNECT, true),
-      autoCheckUpdates = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true),
-      releaseRepoOverride = prefs.getString(KEY_RELEASE_REPO_OVERRIDE, "").orEmpty(),
     )
   }
 
@@ -274,21 +267,7 @@ class RemotePreferencesStore(context: Context) {
       .putFloat(KEY_SOUND_VOLUME, settings.soundVolume.coerceIn(0f, 1f))
       .putBoolean(KEY_HARDWARE_VOLUME_KEYS, settings.hardwareVolumeKeysEnabled)
       .putBoolean(KEY_AUTO_RECONNECT, settings.autoReconnectEnabled)
-      .putBoolean(KEY_AUTO_CHECK_UPDATES, settings.autoCheckUpdates)
-      .putString(KEY_RELEASE_REPO_OVERRIDE, settings.releaseRepoOverride.trim())
       .apply()
-  }
-
-  fun getSkippedUpdateTag(): String = prefs.getString(KEY_SKIPPED_UPDATE_TAG, "").orEmpty()
-
-  fun setSkippedUpdateTag(tag: String) {
-    prefs.edit().putString(KEY_SKIPPED_UPDATE_TAG, tag).apply()
-  }
-
-  fun getLastNotifiedUpdateTag(): String = prefs.getString(KEY_LAST_NOTIFIED_UPDATE_TAG, "").orEmpty()
-
-  fun setLastNotifiedUpdateTag(tag: String) {
-    prefs.edit().putString(KEY_LAST_NOTIFIED_UPDATE_TAG, tag).apply()
   }
 
   fun loadUiPreferences(): RemoteUiPreferences {
@@ -369,7 +348,6 @@ class RemotePreferencesStore(context: Context) {
         themeMode = AppThemeMode.fromKey(obj.optString("themeMode", "system")),
         accentTheme = RemoteAccentTheme.fromKey(obj.optString("accentTheme", "cyan")),
         compactMode = obj.optBoolean("compactMode", false),
-        showQuickSearchBar = obj.optBoolean("showQuickSearchBar", true),
         showNavigationRow = obj.optBoolean("showNavigationRow", true),
         showVolumeAndChannel = obj.optBoolean("showVolumeAndChannel", true),
         showMediaTransport = obj.optBoolean("showMediaTransport", true),
@@ -391,7 +369,6 @@ class RemotePreferencesStore(context: Context) {
         put("themeMode", uiPrefs.themeMode.storageKey)
         put("accentTheme", uiPrefs.accentTheme.storageKey)
         put("compactMode", uiPrefs.compactMode)
-        put("showQuickSearchBar", uiPrefs.showQuickSearchBar)
         put("showNavigationRow", uiPrefs.showNavigationRow)
         put("showVolumeAndChannel", uiPrefs.showVolumeAndChannel)
         put("showMediaTransport", uiPrefs.showMediaTransport)
@@ -488,10 +465,6 @@ class RemotePreferencesStore(context: Context) {
     private const val KEY_SOUND_VOLUME = "settings_sound_volume"
     private const val KEY_HARDWARE_VOLUME_KEYS = "settings_hardware_volume_keys"
     private const val KEY_AUTO_RECONNECT = "settings_auto_reconnect"
-    private const val KEY_AUTO_CHECK_UPDATES = "settings_auto_check_updates"
-    private const val KEY_RELEASE_REPO_OVERRIDE = "settings_release_repo_override"
-    private const val KEY_SKIPPED_UPDATE_TAG = "skipped_update_tag"
-    private const val KEY_LAST_NOTIFIED_UPDATE_TAG = "last_notified_update_tag"
     private const val KEY_UI_PREFERENCES_JSON = "ui_preferences_json"
     private const val KEY_DETECTED_TV_APPS_JSON = "detected_tv_apps_json"
     private const val KEY_DISMISSED_AUTO_SYNC_IDS = "dismissed_auto_sync_ids"

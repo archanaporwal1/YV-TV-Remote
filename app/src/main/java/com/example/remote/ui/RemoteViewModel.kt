@@ -3,6 +3,7 @@ package com.example.remote.ui
 import android.app.Application
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -34,15 +35,9 @@ import com.example.remote.protocol.CertificateManager
 import com.example.remote.protocol.OttLaunchOutcome
 import com.example.remote.protocol.PairingClient
 import com.example.remote.protocol.RemoteControlClient
-import com.example.remote.protocol.TvImeState
 import com.example.remote.protocol.TvVolumeState
 import com.example.remote.protocol.WifiNetworkBinder
-import com.example.remote.update.AppReleaseInfo
-import com.example.remote.update.AppUpdateManager
-import com.example.remote.update.UpdateCheckJobService
-import com.example.remote.update.UpdateCheckResult
 import com.example.remote.voice.ParsedVoiceCommand
-import com.example.remote.voice.TvVoiceAudioStreamer
 import com.example.remote.voice.VoiceCommandParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -68,12 +63,6 @@ import java.util.UUID
 enum class RemoteInputMode {
   DPAD,
   TOUCHPAD,
-}
-
-enum class KeyboardInputMode {
-  AUTO,
-  IME_SYNC,
-  DIRECT_KEYS,
 }
 
 sealed class ConnectionStatus {
@@ -128,7 +117,6 @@ data class VoiceInputUiState(
   val lastTranscript: String = "",
   val executedActionLabel: String? = null,
   val errorMessage: String? = null,
-  val isTvStreamingVoice: Boolean = false,
 )
 
 data class RemoteUiState(
@@ -146,15 +134,10 @@ data class RemoteUiState(
   val showSettingsSheet: Boolean = false,
   val showCustomizeUiSheet: Boolean = false,
   val showOttAppsSheet: Boolean = false,
-  val showKeyboardSheet: Boolean = false,
-  val tvImeState: TvImeState = TvImeState(),
+  val activeTvAppLabel: String = "",
   val tvVolumeState: TvVolumeState = TvVolumeState(),
   val voiceState: VoiceInputUiState = VoiceInputUiState(),
   val statusBannerMessage: String? = null,
-  val availableUpdate: AppReleaseInfo? = null,
-  val showUpdateDialog: Boolean = false,
-  val isCheckingUpdates: Boolean = false,
-  val updateStatusMessage: String? = null,
   val detectedTvShortcuts: List<TvAppShortcut> = emptyList(),
   val verifiedOnTvShortcutIds: Set<String> = emptySet(),
   val connectionLatencyMs: Int? = null,
@@ -180,6 +163,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   private var lastActiveTarget: PendingConnectionTarget? = null
   private var isAppInForeground = true
   private var backgroundedAtMs = 0L
+  private var wasBackgroundedSinceLastForeground = false
   private var silentAutoHealInProgress = false
   private var inFlightReconnect: CompletableDeferred<Boolean>? = null
   private var userManuallyDisconnected = false
@@ -192,19 +176,20 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   private var lastConnectedAtMs = 0L
   private var autoReconnectPaused = false
   private var activeHeldKey: RemoteKeyCode? = null
+  private var hubRequestedDiscovery = false
   private var autoReconnectJob: Job? = null
   private var connectionStabilityJob: Job? = null
   private var reachabilityProbeJob: Job? = null
+  private var discoveryBurstJob: Job? = null
   private var ottLaunchJob: Job? = null
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
   private var hasSeenInitialNetworkCallback = false
   private var sawWifiLost = false
+  private var lastWifiLinkSignature = ""
   private var detectedTvAppsCache: List<DetectedTvApp> = emptyList()
   private var dismissedAutoSyncIds: Set<String> = emptySet()
   private var pairedCredentialHosts: Set<String> = emptySet()
   private val reconnectMutex = Mutex()
-  private val keyboardInputMutex = Mutex()
-  @Volatile private var syncedDirectKeyText: String = ""
   @Volatile private var pendingSharedContent: String? = null
   private val safeCoroutineHandler =
     CoroutineExceptionHandler { _, throwable ->
@@ -217,20 +202,6 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       }
     }
 
-  private val tvVoiceAudioStreamer =
-    TvVoiceAudioStreamer(
-      context = application,
-      scope = viewModelScope,
-      sendBegin = { sessionId -> remoteClient.sendVoiceBegin(sessionId) },
-      sendPayload = { bytes -> remoteClient.sendVoicePayload(bytes) },
-      sendEnd = { sessionId -> remoteClient.sendVoiceEnd(sessionId) },
-      onStopped = {
-        _uiState.update { state ->
-          state.copy(voiceState = state.voiceState.copy(isTvStreamingVoice = false))
-        }
-      },
-    )
-
   init {
     WifiNetworkBinder.ensureInitialized(application)
     runCatching { loadStoredState() }
@@ -238,14 +209,12 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     observeDiscovery()
     observeRemoteSession()
     observeConnectionLatency()
-    observeTvImeState()
+    observeActiveTvAppLabel()
     observeTvVolumeState()
     observeDetectedTvApps()
-    observeVoiceSessionRequests()
     registerNetworkCallback()
     probeSavedTvsReachability()
     attemptAutoReconnectIfEnabled()
-    syncAndCheckUpdatesOnStartup()
   }
 
   private fun observeConnectionLatency() {
@@ -268,31 +237,10 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  private fun observeTvImeState() {
-    var previousImeRequested = false
-    var previousFieldCounter = -1
+  private fun observeActiveTvAppLabel() {
     viewModelScope.launch(safeCoroutineHandler) {
-      remoteClient.imeState.collect { ime ->
-        val becameRequested = !previousImeRequested && ime.isImeRequested
-        val fieldChanged = previousFieldCounter != -1 && previousFieldCounter != ime.fieldCounter
-        previousImeRequested = ime.isImeRequested
-        previousFieldCounter = ime.fieldCounter
-        if ((becameRequested || fieldChanged) && !keyboardInputMutex.isLocked) {
-          syncedDirectKeyText = ime.currentText
-        }
-        _uiState.update { state ->
-          val shouldAutoOpenKeyboard =
-            becameRequested &&
-              !state.showConnectionHub &&
-              !state.showSettingsSheet &&
-              !state.showCustomizeUiSheet &&
-              !state.voiceState.showVoiceSheet
-          state.copy(
-            tvImeState = ime,
-            showOttAppsSheet = if (shouldAutoOpenKeyboard) false else state.showOttAppsSheet,
-            showKeyboardSheet = if (shouldAutoOpenKeyboard) true else state.showKeyboardSheet,
-          )
-        }
+      remoteClient.activeTvAppLabel.collect { appLabel ->
+        _uiState.update { it.copy(activeTvAppLabel = appLabel) }
       }
     }
   }
@@ -393,24 +341,6 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  private fun observeVoiceSessionRequests() {
-    viewModelScope.launch(safeCoroutineHandler) {
-      remoteClient.voiceSessionRequest.collect { sessionId ->
-        if (sessionId != null) {
-          _uiState.update { state ->
-            state.copy(voiceState = state.voiceState.copy(isTvStreamingVoice = true))
-          }
-          tvVoiceAudioStreamer.startStreaming(sessionId)
-        } else {
-          tvVoiceAudioStreamer.stopStreaming()
-          _uiState.update { state ->
-            state.copy(voiceState = state.voiceState.copy(isTvStreamingVoice = false))
-          }
-        }
-      }
-    }
-  }
-
   private fun loadStoredState() {
     val profiles = prefsStore.loadProfiles()
     val activeProfileId =
@@ -470,18 +400,23 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       currentSaved.map { saved ->
         val match =
           discovered.firstOrNull { tv ->
-            tv.displayName.equals(saved.deviceName, ignoreCase = true) &&
-              tv.ipAddress.isNotBlank()
+            tv.ipAddress.isNotBlank() &&
+              (tv.displayName.equals(saved.deviceName, ignoreCase = true) ||
+                tv.ipAddress == saved.ipAddress)
           }
         if (match != null && (match.ipAddress != saved.ipAddress || match.port != saved.port)) {
           anyChanged = true
           ipMigrations.add(Triple(saved.ipAddress, match.ipAddress, match.port))
-          if (lastActiveTarget?.deviceName?.equals(saved.deviceName, ignoreCase = true) == true) {
+          if (lastActiveTarget?.deviceName?.equals(saved.deviceName, ignoreCase = true) == true ||
+            lastActiveTarget?.ipAddress == saved.ipAddress
+          ) {
             lastActiveTarget =
               lastActiveTarget?.copy(ipAddress = match.ipAddress, controlPort = match.port)
             activeTargetMigrated = true
           }
-          if (pendingTarget?.deviceName?.equals(saved.deviceName, ignoreCase = true) == true) {
+          if (pendingTarget?.deviceName?.equals(saved.deviceName, ignoreCase = true) == true ||
+            pendingTarget?.ipAddress == saved.ipAddress
+          ) {
             pendingTarget =
               pendingTarget?.copy(ipAddress = match.ipAddress, controlPort = match.port)
             activeTargetMigrated = true
@@ -491,32 +426,66 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
           saved
         }
       }
-    if (!anyChanged) return
-    _uiState.update { it.copy(savedConnections = updatedSaved) }
-    viewModelScope.launch(Dispatchers.IO) {
-      runCatching { prefsStore.saveConnections(updatedSaved) }
-      ipMigrations.forEach { (oldIp, newIp, newPort) ->
-        runCatching { sslCredentialsStore.updatePairedHostAddress(oldIp, newIp, newPort) }
+    if (anyChanged) {
+      _uiState.update { it.copy(savedConnections = updatedSaved) }
+      viewModelScope.launch(Dispatchers.IO) {
+        runCatching { prefsStore.saveConnections(updatedSaved) }
+        ipMigrations.forEach { (oldIp, newIp, newPort) ->
+          runCatching { sslCredentialsStore.updatePairedHostAddress(oldIp, newIp, newPort) }
+        }
       }
+      refreshOnlineSavedTvIds(discovered)
     }
-    refreshOnlineSavedTvIds(discovered)
 
-    val target = lastActiveTarget ?: pendingTarget
     val state = _uiState.value
-    if (
-      activeTargetMigrated &&
-      target != null &&
-      !userManuallyDisconnected &&
-      isAppInForeground &&
-      state.settings.autoReconnectEnabled &&
-      state.connectionStatus !is ConnectionStatus.Connected &&
-      state.connectionStatus !is ConnectionStatus.Pairing
-    ) {
+    if (userManuallyDisconnected || !isAppInForeground || !state.settings.autoReconnectEnabled) return
+    if (state.connectionStatus is ConnectionStatus.Connected || state.connectionStatus is ConnectionStatus.Pairing) {
+      return
+    }
+
+    if (activeTargetMigrated) {
+      val migratedTarget = lastActiveTarget ?: pendingTarget ?: return
       autoReconnectPaused = false
       unexpectedDisconnectRetryCount = 0
       rapidDropCount = 0
       scheduleSilentReconnect(
-        target = target,
+        target = migratedTarget,
+        delayMs = 0L,
+        forceRestart = true,
+        forceReconnectEvenIfOpen = true,
+      )
+      return
+    }
+
+    // Even when a sleeping TV wakes up on the exact same IP & port, its fresh mDNS advertisement
+    // signals that it is ready on Wi-Fi -> auto-connect cleanly without waiting for a button tap.
+    if (state.connectionStatus is ConnectionStatus.Connecting) return
+    val currentTarget = lastActiveTarget ?: pendingTarget
+    val matchedSaved =
+      if (currentTarget != null) {
+        updatedSaved.firstOrNull { saved ->
+          (saved.deviceName.equals(currentTarget.deviceName, ignoreCase = true) ||
+            saved.ipAddress == currentTarget.ipAddress) &&
+            discovered.any { tv ->
+              tv.displayName.equals(saved.deviceName, ignoreCase = true) ||
+                tv.ipAddress == saved.ipAddress
+            }
+        }
+      } else {
+        null
+      } ?: updatedSaved.firstOrNull { saved ->
+        discovered.any { tv ->
+          tv.displayName.equals(saved.deviceName, ignoreCase = true) ||
+            tv.ipAddress == saved.ipAddress
+        }
+      }
+
+    if (matchedSaved != null) {
+      autoReconnectPaused = false
+      unexpectedDisconnectRetryCount = 0
+      rapidDropCount = 0
+      scheduleSilentReconnect(
+        target = matchedSaved.toPendingTarget(),
         delayMs = 0L,
         forceRestart = true,
         forceReconnectEvenIfOpen = true,
@@ -526,7 +495,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
   private fun observeRemoteSession() {
     viewModelScope.launch(safeCoroutineHandler) {
-      remoteClient.sessionEvent.collect { event ->
+      remoteClient.sessionTransitions.collect { event ->
         when (event) {
           is RemoteControlClient.SessionEvent.Disconnected -> {
             connectionStabilityJob?.cancel()
@@ -569,6 +538,11 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             pairedTvTlsRetryCount = 0
             autoReconnectPaused = false
             silentAutoHealInProgress = false
+            discoveryBurstJob?.cancel()
+            discoveryBurstJob = null
+            if (!hubRequestedDiscovery) {
+              discoveryManager.stopScan()
+            }
             inFlightReconnect?.complete(true)
             inFlightReconnect = null
             lastConnectedAtMs = System.currentTimeMillis()
@@ -821,6 +795,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       val cm =
         getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE)
           as? ConnectivityManager ?: return
+      WifiNetworkBinder.findActiveWifiNetwork(getApplication())?.let { initialNet ->
+        lastWifiLinkSignature = WifiNetworkBinder.buildLinkSignature(cm.getLinkProperties(initialNet))
+      }
       val request =
         NetworkRequest.Builder()
           .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -830,33 +807,30 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
           override fun onAvailable(network: Network) {
             val recoveredFromLoss = sawWifiLost
             sawWifiLost = false
+            val newSig = WifiNetworkBinder.buildLinkSignature(cm.getLinkProperties(network))
+            val linkChanged =
+              newSig.isNotEmpty() && lastWifiLinkSignature.isNotEmpty() && newSig != lastWifiLinkSignature
+            if (newSig.isNotEmpty()) {
+              lastWifiLinkSignature = newSig
+            }
             _uiState.update { it.copy(isWifiConnected = true) }
             probeSavedTvsReachability()
             if (!hasSeenInitialNetworkCallback) {
               hasSeenInitialNetworkCallback = true
               return
             }
-            viewModelScope.launch(safeCoroutineHandler) {
-              if (!isAppInForeground || userManuallyDisconnected) return@launch
-              val state = _uiState.value
-              if (!state.settings.autoReconnectEnabled) return@launch
-              if (state.connectionStatus is ConnectionStatus.Pairing) return@launch
-              if (recoveredFromLoss) {
-                autoReconnectPaused = false
-                unexpectedDisconnectRetryCount = 0
-                rapidDropCount = 0
-              } else if (autoReconnectPaused) {
-                return@launch
-              }
-              val target = lastActiveTarget ?: pendingTarget ?: resolveLastSavedTarget(state) ?: return@launch
-              if (!remoteClient.isConnectionHealthy() || remoteClient.isStale(WAKE_STALE_SILENCE_MS)) {
-                scheduleSilentReconnect(
-                  target = target,
-                  delayMs = 150L,
-                  forceRestart = recoveredFromLoss,
-                  forceReconnectEvenIfOpen = true,
-                )
-              }
+            onWifiNetworkReadyOrChanged(resetPauseAndCounters = recoveredFromLoss || linkChanged)
+          }
+
+          override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+            val newSig = WifiNetworkBinder.buildLinkSignature(linkProperties)
+            if (newSig.isEmpty() || newSig == lastWifiLinkSignature) return
+            val hadPrevious = lastWifiLinkSignature.isNotEmpty()
+            lastWifiLinkSignature = newSig
+            _uiState.update { it.copy(isWifiConnected = true) }
+            probeSavedTvsReachability()
+            if (hadPrevious) {
+              onWifiNetworkReadyOrChanged(resetPauseAndCounters = true)
             }
           }
 
@@ -864,6 +838,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             val stillHasWifi = WifiNetworkBinder.findActiveWifiNetwork(getApplication()) != null
             if (!stillHasWifi) {
               sawWifiLost = true
+              lastWifiLinkSignature = ""
             }
             _uiState.update { state ->
               state.copy(
@@ -877,6 +852,33 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       networkCallback = callback
     } catch (_: Throwable) {
       // Safe fallback in restricted/test environments
+    }
+  }
+
+  private fun onWifiNetworkReadyOrChanged(resetPauseAndCounters: Boolean) {
+    viewModelScope.launch(safeCoroutineHandler) {
+      if (!isAppInForeground || userManuallyDisconnected) return@launch
+      val state = _uiState.value
+      if (!state.settings.autoReconnectEnabled) return@launch
+      if (state.connectionStatus is ConnectionStatus.Pairing) return@launch
+      if (resetPauseAndCounters) {
+        autoReconnectPaused = false
+        unexpectedDisconnectRetryCount = 0
+        rapidDropCount = 0
+      } else if (autoReconnectPaused) {
+        return@launch
+      }
+      triggerDiscoveryBurstIfNeeded()
+      val target = resolveFresherTarget(lastActiveTarget ?: pendingTarget ?: resolveLastSavedTarget(state))
+        ?: return@launch
+      if (!remoteClient.isConnectionHealthy() || remoteClient.isStale(WAKE_STALE_SILENCE_MS) || resetPauseAndCounters) {
+        scheduleSilentReconnect(
+          target = target,
+          delayMs = 120L,
+          forceRestart = resetPauseAndCounters,
+          forceReconnectEvenIfOpen = true,
+        )
+      }
     }
   }
 
@@ -917,17 +919,19 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
               savedSnapshot
                 .map { saved ->
                   async {
+                    val host = saved.ipAddress.trim()
                     val reachable =
                       (connectedIp != null && connectedIp == saved.ipAddress && remoteClient.isConnectionHealthy()) ||
                         saved.ipAddress in discoveredIps ||
-                        runCatching {
-                          val host = saved.ipAddress.trim()
-                          if (host.isEmpty() || host == "127.0.0.1" || host == "localhost") {
-                            false
-                          } else {
-                            java.net.InetAddress.getByName(host).isReachable(LAN_REACHABILITY_PROBE_TIMEOUT_MS)
-                          }
-                        }.getOrDefault(false)
+                        (host.isNotEmpty() &&
+                          host != "127.0.0.1" &&
+                          host != "localhost" &&
+                          WifiNetworkBinder.isHostTcpReachable(
+                            context = getApplication(),
+                            host = host,
+                            port = saved.port,
+                            timeoutMs = LAN_REACHABILITY_PROBE_TIMEOUT_MS,
+                          ))
                     if (reachable) saved.id else null
                   }
                 }
@@ -937,6 +941,32 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             }
           }
         _uiState.update { it.copy(onlineSavedTvIds = reachableIds) }
+
+        val currentState = _uiState.value
+        val err = currentState.connectionStatus as? ConnectionStatus.Error
+        if (
+          reachableIds.isNotEmpty() &&
+          isAppInForeground &&
+          !userManuallyDisconnected &&
+          !autoReconnectPaused &&
+          err?.isRapidDropLoop != true &&
+          currentState.settings.autoReconnectEnabled &&
+          (currentState.connectionStatus is ConnectionStatus.Disconnected ||
+            currentState.connectionStatus is ConnectionStatus.Error)
+        ) {
+          val lastId = prefsStore.getLastConnectedTvId()
+          val onlineSaved =
+            currentState.savedConnections.firstOrNull { it.id == lastId && it.id in reachableIds }
+              ?: currentState.savedConnections
+                .filter { it.id in reachableIds }
+                .maxByOrNull { it.lastConnectedAt }
+          if (onlineSaved != null) {
+            scheduleSilentReconnect(
+              target = resolveFresherTarget(onlineSaved.toPendingTarget()) ?: onlineSaved.toPendingTarget(),
+              delayMs = 0L,
+            )
+          }
+        }
       }
   }
 
@@ -945,16 +975,22 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     autoConnectAttempted = true
     val state = _uiState.value
     if (!state.settings.autoReconnectEnabled) return
-    val lastId = prefsStore.getLastConnectedTvId() ?: return
-    val lastTv = state.savedConnections.firstOrNull { it.id == lastId } ?: return
-    connectToSavedTv(lastTv)
+    val preferred = resolveLastSavedTv(state) ?: return
+    val target = resolveFresherTarget(preferred.toPendingTarget()) ?: preferred.toPendingTarget()
+    navigateToRemoteOnConnect = true
+    scheduleSilentReconnect(target = target, delayMs = 0L)
   }
 
   fun onAppBackgrounded() {
     isAppInForeground = false
+    wasBackgroundedSinceLastForeground = true
     backgroundedAtMs = System.currentTimeMillis()
     releaseHeldKeyIfNeeded()
-    tvVoiceAudioStreamer.stopStreaming()
+    discoveryBurstJob?.cancel()
+    discoveryBurstJob = null
+    if (!hubRequestedDiscovery) {
+      discoveryManager.stopScan()
+    }
     autoReconnectJob?.cancel()
     autoReconnectJob = null
   }
@@ -968,16 +1004,36 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     val elapsedBgMs =
       if (backgroundedAtMs > 0L) (System.currentTimeMillis() - backgroundedAtMs).coerceAtLeast(0L)
       else 0L
+    val wasActuallyBackgrounded = wasBackgroundedSinceLastForeground || elapsedBgMs > 0L
+    wasBackgroundedSinceLastForeground = false
     backgroundedAtMs = 0L
     probeSavedTvsReachability()
 
     val state = _uiState.value
-    if (userManuallyDisconnected || autoReconnectPaused) return
+    if (userManuallyDisconnected) return
     if (!state.settings.autoReconnectEnabled) return
     if (state.connectionStatus is ConnectionStatus.Pairing) return
+
+    val errStatus = state.connectionStatus as? ConnectionStatus.Error
+    if (autoReconnectPaused && errStatus?.isRapidDropLoop == true && !wasActuallyBackgrounded) {
+      return
+    }
+    if (autoReconnectPaused) {
+      autoReconnectPaused = false
+      unexpectedDisconnectRetryCount = 0
+      rapidDropCount = 0
+    }
     if (state.connectionStatus is ConnectionStatus.Connecting) return
 
-    val target = lastActiveTarget ?: pendingTarget ?: resolveLastSavedTarget(state) ?: return
+    val rawTarget = lastActiveTarget ?: pendingTarget ?: resolveLastSavedTarget(state)
+    if (rawTarget == null) {
+      if (WifiNetworkBinder.isWifiTransportAvailable(getApplication())) {
+        triggerDiscoveryBurstIfNeeded()
+      }
+      return
+    }
+    val target = resolveFresherTarget(rawTarget) ?: rawTarget
+
     val needsWakeHeal =
       !remoteClient.isConnectionHealthy() ||
         state.connectionStatus !is ConnectionStatus.Connected ||
@@ -987,25 +1043,64 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     if (needsWakeHeal) {
       unexpectedDisconnectRetryCount = 0
       rapidDropCount = 0
+      if (WifiNetworkBinder.isWifiTransportAvailable(getApplication())) {
+        triggerDiscoveryBurstIfNeeded()
+      }
       scheduleSilentReconnect(
         target = target,
         delayMs = 0L,
         forceRestart = true,
         forceReconnectEvenIfOpen = true,
       )
+    } else if (wasActuallyBackgrounded && remoteClient.supportsActivePingCheck()) {
+      viewModelScope.launch(safeCoroutineHandler) {
+        if (!remoteClient.verifyLivenessWithPing()) {
+          unexpectedDisconnectRetryCount = 0
+          rapidDropCount = 0
+          scheduleSilentReconnect(
+            target = resolveFresherTarget(target) ?: target,
+            delayMs = 0L,
+            forceRestart = true,
+            forceReconnectEvenIfOpen = true,
+          )
+        }
+      }
     }
   }
 
-  private fun resolveLastSavedTarget(state: RemoteUiState): PendingConnectionTarget? {
-    val lastId = prefsStore.getLastConnectedTvId() ?: return null
-    val savedTv = state.savedConnections.firstOrNull { it.id == lastId } ?: return null
-    return PendingConnectionTarget(
-      ipAddress = savedTv.ipAddress,
-      controlPort = savedTv.port,
-      deviceName = savedTv.deviceName,
-      customName = savedTv.customName,
-      profileId = savedTv.profileId,
+  private fun resolveLastSavedTv(state: RemoteUiState): SavedTvConnection? {
+    val lastId = prefsStore.getLastConnectedTvId()
+    if (lastId != null) {
+      state.savedConnections.firstOrNull { it.id == lastId }?.let { return it }
+    }
+    return state.savedConnections.maxByOrNull { it.lastConnectedAt }
+  }
+
+  private fun resolveLastSavedTarget(state: RemoteUiState): PendingConnectionTarget? =
+    resolveLastSavedTv(state)?.toPendingTarget()
+
+  private fun SavedTvConnection.toPendingTarget(): PendingConnectionTarget =
+    PendingConnectionTarget(
+      ipAddress = ipAddress,
+      controlPort = port,
+      deviceName = deviceName,
+      customName = customName,
+      profileId = profileId,
     )
+
+  private fun resolveFresherTarget(target: PendingConnectionTarget?): PendingConnectionTarget? {
+    if (target == null) return null
+    val match =
+      _uiState.value.discoveredTvs.firstOrNull { tv ->
+        tv.ipAddress.isNotBlank() &&
+          (tv.displayName.equals(target.deviceName, ignoreCase = true) ||
+            tv.ipAddress == target.ipAddress)
+      } ?: return target
+    return if (match.ipAddress != target.ipAddress || match.port != target.controlPort) {
+      target.copy(ipAddress = match.ipAddress, controlPort = match.port)
+    } else {
+      target
+    }
   }
 
   private fun isReconnectingSilently(): Boolean =
@@ -1022,6 +1117,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       if (!forceRestart) return
       autoReconnectJob?.cancel()
     }
+    val resolvedTarget = resolveFresherTarget(target) ?: target
     silentAutoHealInProgress = true
     _uiState.update { state ->
       if (state.connectionStatus is ConnectionStatus.Pairing) {
@@ -1030,9 +1126,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         state.copy(
           connectionStatus =
             ConnectionStatus.Connecting(
-              targetName = target.customName,
-              ipAddress = target.ipAddress,
-              port = target.controlPort,
+              targetName = resolvedTarget.customName,
+              ipAddress = resolvedTarget.ipAddress,
+              port = resolvedTarget.controlPort,
               isSilentAutoHeal = true,
             ),
         )
@@ -1065,15 +1161,42 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             silentAutoHealInProgress = false
             return@withLock
           }
+          val latestTarget = resolveFresherTarget(resolvedTarget) ?: resolvedTarget
           val deferred = CompletableDeferred<Boolean>()
           inFlightReconnect?.complete(false)
           inFlightReconnect = deferred
-          pendingTarget = target
-          lastActiveTarget = target
+          pendingTarget = latestTarget
+          lastActiveTarget = latestTarget
           navigateToRemoteOnConnect = !_uiState.value.showConnectionHub
-          remoteClient.connect(target.ipAddress, target.controlPort)
+          remoteClient.connect(latestTarget.ipAddress, latestTarget.controlPort)
         }
       }
+  }
+
+  private fun triggerDiscoveryBurstIfNeeded(durationMs: Long = WAKE_DISCOVERY_BURST_MS) {
+    if (!isAppInForeground || userManuallyDisconnected) return
+    if (!_uiState.value.settings.autoReconnectEnabled) return
+    if (_uiState.value.connectionStatus is ConnectionStatus.Connected) return
+    discoveryManager.startScan()
+    discoveryBurstJob?.cancel()
+    discoveryBurstJob =
+      viewModelScope.launch(safeCoroutineHandler) {
+        delay(durationMs)
+        if (!hubRequestedDiscovery) {
+          discoveryManager.stopScan()
+        }
+      }
+  }
+
+  fun onHubVisibilityChanged(showHub: Boolean, hasWifiPermission: Boolean) {
+    hubRequestedDiscovery = showHub && hasWifiPermission
+    if (showHub && hasWifiPermission) {
+      discoveryBurstJob?.cancel()
+      discoveryBurstJob = null
+      startDiscoveryScan()
+    } else if (!showHub && discoveryBurstJob?.isActive != true) {
+      discoveryManager.stopScan()
+    }
   }
 
   fun startDiscoveryScan() {
@@ -1082,6 +1205,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun stopDiscoveryScan() {
+    hubRequestedDiscovery = false
+    discoveryBurstJob?.cancel()
+    discoveryBurstJob = null
     discoveryManager.stopScan()
   }
 
@@ -1415,14 +1541,12 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     unexpectedDisconnectRetryCount = 0
     pairedTvTlsRetryCount = 0
     releaseHeldKeyIfNeeded()
-    tvVoiceAudioStreamer.stopStreaming()
     connectionStabilityJob?.cancel()
     connectionStabilityJob = null
     autoReconnectJob?.cancel()
     autoReconnectJob = null
     pendingTarget = null
     lastActiveTarget = null
-    syncedDirectKeyText = ""
     cancelPairingInternal()
     remoteClient.disconnect()
     _uiState.update {
@@ -1454,10 +1578,15 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   fun handleHardwareVolumeKey(isVolumeUp: Boolean): Boolean {
     val state = _uiState.value
     if (!state.settings.hardwareVolumeKeysEnabled) return false
-    if (state.showConnectionHub || state.showKeyboardSheet || state.showSettingsSheet || state.showCustomizeUiSheet) {
+    if (state.showConnectionHub || state.showSettingsSheet || state.showCustomizeUiSheet) {
       return false
     }
-    if (state.connectionStatus !is ConnectionStatus.Connected) return false
+    val hasTarget =
+      state.connectionStatus is ConnectionStatus.Connected ||
+        lastActiveTarget != null ||
+        pendingTarget != null ||
+        resolveLastSavedTarget(state) != null
+    if (!hasTarget) return false
     sendKey(
       keyCode = if (isVolumeUp) RemoteKeyCode.KEYCODE_VOLUME_UP else RemoteKeyCode.KEYCODE_VOLUME_DOWN,
       cue = FeedbackCue.VOLUME_STEP,
@@ -1494,199 +1623,35 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         ?.value
         ?.trimEnd('.', ',', ';', ')')
 
-    if (_uiState.value.connectionStatus !is ConnectionStatus.Connected) {
-      pendingSharedContent = clean
+    if (extractedUrl == null) {
       _uiState.update {
-        it.copy(
-          statusBannerMessage =
-            if (extractedUrl != null) "Link queued — connect to a TV to open it."
-            else "Text queued — connect to a TV to search.",
-        )
+        it.copy(statusBannerMessage = "Only web or video links can be opened on your TV.")
+      }
+      return
+    }
+
+    val state = _uiState.value
+    val hasTarget =
+      state.connectionStatus is ConnectionStatus.Connected ||
+        lastActiveTarget != null ||
+        pendingTarget != null ||
+        resolveLastSavedTarget(state) != null
+    if (!hasTarget) {
+      pendingSharedContent = extractedUrl
+      _uiState.update {
+        it.copy(statusBannerMessage = "Link queued — connect to a TV to open it.")
       }
       return
     }
 
     _uiState.update { it.copy(showConnectionHub = false) }
-    if (extractedUrl != null) {
-      launchUrlOnTv(extractedUrl)
-    } else {
-      executeVoiceTvSearch(clean)
-    }
-  }
-
-  fun openKeyboardSheet(show: Boolean) {
-    feedbackManager.trigger(FeedbackCue.NAV_TICK, _uiState.value.settings)
-    if (show) {
-      val currentIme = _uiState.value.tvImeState
-      syncedDirectKeyText = if (currentIme.isImeRequested) currentIme.currentText else ""
-    } else {
-      syncedDirectKeyText = ""
-      remoteClient.clearImeRequested()
-    }
-    _uiState.update { it.copy(showKeyboardSheet = show) }
-  }
-
-  fun openSearchWithKeyboard() {
-    feedbackManager.trigger(FeedbackCue.CONFIRM_CHIME, _uiState.value.settings)
-    syncedDirectKeyText = ""
-    _uiState.update { it.copy(showOttAppsSheet = false, showKeyboardSheet = true) }
-    viewModelScope.launch(safeCoroutineHandler) {
-      sendWithAutoRecovery(userInitiated = true) {
-        remoteClient.sendKey(RemoteKeyCode.KEYCODE_SEARCH, RemoteDirection.SHORT)
-      }
-    }
-  }
-
-  private fun shouldUseImeBatchEdit(
-    imeState: TvImeState,
-    mode: KeyboardInputMode,
-    text: String = "",
-  ): Boolean {
-    return when (mode) {
-      KeyboardInputMode.IME_SYNC -> imeState.isImeRequested
-      KeyboardInputMode.DIRECT_KEYS -> false
-      KeyboardInputMode.AUTO -> {
-        if (!imeState.isImeRequested) return false
-        if (RemoteControlClient.containsNonKeystrokeChars(text)) return true
-        if (RemoteControlClient.isKeystrokePreferredApp(imeState.appPackage)) return false
-        imeState.imeCounter > 0 || imeState.fieldCounter > 0
-      }
-    }
-  }
-
-  fun sendKeyboardImeText(newText: String, previousText: String) {
-    sendKeyboardLiveText(
-      newText = newText,
-      previousText = previousText,
-      mode = KeyboardInputMode.AUTO,
-    )
-  }
-
-  fun sendKeyboardLiveText(
-    newText: String,
-    previousText: String,
-    mode: KeyboardInputMode = KeyboardInputMode.AUTO,
-  ) {
-    viewModelScope.launch(safeCoroutineHandler) {
-      keyboardInputMutex.withLock {
-        sendWithAutoRecovery(userInitiated = true) {
-          val imeState = _uiState.value.tvImeState
-          if (shouldUseImeBatchEdit(imeState, mode, newText)) {
-            val prevLen =
-              if (imeState.currentText.isNotEmpty() || previousText.isEmpty()) {
-                imeState.currentText.length
-              } else {
-                previousText.length
-              }
-            val ok = remoteClient.sendImeText(newText = newText, previousLength = prevLen)
-            if (ok) {
-              syncedDirectKeyText = newText
-            }
-            ok
-          } else {
-            val ok = remoteClient.sendKeyEditDiff(oldText = syncedDirectKeyText, newText = newText)
-            if (ok) {
-              syncedDirectKeyText = newText
-            }
-            ok
-          }
-        }
-      }
-    }
-  }
-
-  fun submitKeyboardSearch(text: String, useDirectKeys: Boolean) {
-    submitKeyboardSearch(
-      text = text,
-      mode = if (useDirectKeys) KeyboardInputMode.DIRECT_KEYS else KeyboardInputMode.AUTO,
-    )
-  }
-
-  fun submitKeyboardSearch(text: String, mode: KeyboardInputMode = KeyboardInputMode.AUTO) {
-    val clean = text.trim()
-    feedbackManager.trigger(FeedbackCue.CONFIRM_CHIME, _uiState.value.settings)
-    viewModelScope.launch(safeCoroutineHandler) {
-      keyboardInputMutex.withLock {
-        val sent =
-          sendWithAutoRecovery(userInitiated = true) {
-            val imeState = _uiState.value.tvImeState
-            val useIme = shouldUseImeBatchEdit(imeState, mode, clean)
-            val textOk =
-              if (clean.isEmpty()) {
-                true
-              } else if (!useIme) {
-                if (syncedDirectKeyText != clean) {
-                  val diffOk = remoteClient.sendKeyEditDiff(syncedDirectKeyText, clean)
-                  if (diffOk) {
-                    syncedDirectKeyText = clean
-                  }
-                  diffOk
-                } else {
-                  true
-                }
-              } else {
-                if (imeState.currentText != clean) {
-                  val imeOk =
-                    remoteClient.sendImeText(
-                      newText = clean,
-                      previousLength = imeState.currentText.length,
-                    )
-                  if (imeOk) {
-                    syncedDirectKeyText = clean
-                  }
-                  imeOk
-                } else {
-                  true
-                }
-              }
-            if (textOk) {
-              delay(35L)
-              remoteClient.sendKey(RemoteKeyCode.KEYCODE_ENTER, RemoteDirection.SHORT)
-            } else {
-              false
-            }
-          }
-        if (!sent && _uiState.value.connectionStatus !is ConnectionStatus.Connected && !isReconnectingSilently()) {
-          _uiState.update {
-            it.copy(statusBannerMessage = "Not connected to a TV. Connect or pair a device first.")
-          }
-        }
-      }
-    }
-  }
-
-  fun sendKeyboardKey(keyCode: RemoteKeyCode, cue: FeedbackCue = FeedbackCue.NAV_TICK) {
-    feedbackManager.trigger(cue, _uiState.value.settings)
-    viewModelScope.launch(safeCoroutineHandler) {
-      keyboardInputMutex.withLock {
-        val sent =
-          sendWithAutoRecovery(userInitiated = true) {
-            remoteClient.sendKey(keyCode, RemoteDirection.SHORT)
-          }
-        if (sent) {
-          when (keyCode) {
-            RemoteKeyCode.KEYCODE_SPACE -> syncedDirectKeyText += " "
-            RemoteKeyCode.KEYCODE_DEL -> if (syncedDirectKeyText.isNotEmpty()) {
-              syncedDirectKeyText = syncedDirectKeyText.dropLast(1)
-            }
-            else -> Unit
-          }
-        } else if (_uiState.value.connectionStatus !is ConnectionStatus.Connected && !isReconnectingSilently()) {
-          _uiState.update {
-            it.copy(statusBannerMessage = "Not connected to a TV. Connect or pair a device first.")
-          }
-        }
-      }
-    }
+    launchUrlOnTv(extractedUrl)
   }
 
   // --- Voice Input & Commands ---
 
   fun openVoiceSheet(show: Boolean) {
     feedbackManager.trigger(FeedbackCue.NAV_TICK, _uiState.value.settings)
-    if (!show) {
-      tvVoiceAudioStreamer.stopStreaming()
-    }
     _uiState.update { state ->
       state.copy(
         voiceState =
@@ -1767,30 +1732,6 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun fallbackToTvVoiceAssistant(reason: String) {
-    sendKey(RemoteKeyCode.KEYCODE_VOICE_ASSIST, FeedbackCue.POWER_OR_APP)
-    val connected = _uiState.value.connectionStatus is ConnectionStatus.Connected
-    val banner =
-      if (connected) {
-        "Opened TV Assistant on your TV."
-      } else {
-        "$reason Connect to a TV to open TV Assistant."
-      }
-    _uiState.update { state ->
-      state.copy(
-        voiceState =
-          state.voiceState.copy(
-            isListening = false,
-            rmsLevel = 0f,
-            partialTranscript = "",
-            executedActionLabel = "Sent directly to TV Assistant",
-            errorMessage = reason,
-          ),
-        statusBannerMessage = banner,
-      )
-    }
-  }
-
   fun onVoiceFinalResult(transcript: String) {
     val clean = transcript.trim()
     if (clean.isEmpty()) return
@@ -1800,8 +1741,23 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       (uiPrefs.customShortcuts + TvAppShortcuts.all + TvAppShortcuts.popularAddableCatalog)
         .distinctBy { it.id }
 
-    val parsed =
-      runCatching { VoiceCommandParser.parse(clean, allShortcuts) }.getOrNull() ?: return
+    val parsed = runCatching { VoiceCommandParser.parse(clean, allShortcuts) }.getOrNull()
+    if (parsed == null) {
+      _uiState.update { state ->
+        state.copy(
+          voiceState =
+            state.voiceState.copy(
+              isListening = false,
+              rmsLevel = 0f,
+              partialTranscript = "",
+              lastTranscript = clean,
+              executedActionLabel = null,
+              errorMessage = "Command not recognized. Try \"Open Netflix\", \"Volume up\", \"Mute\", or \"Pause\".",
+            ),
+        )
+      }
+      return
+    }
 
     val actionLabel =
       when (parsed) {
@@ -1811,10 +1767,6 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         }
         is ParsedVoiceCommand.OpenOttApp -> {
           launchShortcut(parsed.shortcut)
-          parsed.label
-        }
-        is ParsedVoiceCommand.SearchOrType -> {
-          executeVoiceTvSearch(parsed.query)
           parsed.label
         }
       }
@@ -1831,60 +1783,6 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             errorMessage = null,
           ),
         statusBannerMessage = actionLabel,
-      )
-    }
-  }
-
-  private fun executeVoiceTvSearch(query: String) {
-    val cleanQuery = query.trim()
-    if (cleanQuery.isEmpty()) return
-    feedbackManager.trigger(FeedbackCue.CONFIRM_CHIME, _uiState.value.settings)
-    viewModelScope.launch(safeCoroutineHandler) {
-      val sent =
-        sendWithAutoRecovery {
-          val wasImeFocused = _uiState.value.tvImeState.isImeRequested
-          if (!wasImeFocused) {
-            val openedSearch = remoteClient.sendKey(RemoteKeyCode.KEYCODE_SEARCH, RemoteDirection.SHORT)
-            if (!openedSearch) return@sendWithAutoRecovery false
-            delay(450L)
-          }
-          val imeState = _uiState.value.tvImeState
-          val textOk =
-            if (shouldUseImeBatchEdit(imeState, KeyboardInputMode.AUTO, cleanQuery)) {
-              remoteClient.sendImeText(newText = cleanQuery, previousLength = imeState.currentText.length)
-            } else {
-              remoteClient.sendTextAsKeyEvents(cleanQuery)
-            }
-          if (textOk) {
-            delay(35L)
-            remoteClient.sendKey(RemoteKeyCode.KEYCODE_ENTER, RemoteDirection.SHORT)
-          } else {
-            false
-          }
-        }
-      if (!sent && _uiState.value.connectionStatus !is ConnectionStatus.Connected && !isReconnectingSilently()) {
-        _uiState.update {
-          it.copy(
-            statusBannerMessage =
-              if (autoReconnectPaused) "Auto-retry paused after repeated drops. Tap Re-pair TV or Retry."
-              else "Not connected to a TV. Connect or pair a device first."
-          )
-        }
-      }
-    }
-  }
-
-  fun triggerTvVoiceAssistant() {
-    sendKey(RemoteKeyCode.KEYCODE_VOICE_ASSIST, FeedbackCue.POWER_OR_APP)
-    _uiState.update { state ->
-      state.copy(
-        voiceState =
-          state.voiceState.copy(
-            isListening = false,
-            rmsLevel = 0f,
-            executedActionLabel = "Triggered TV Voice Assistant",
-            errorMessage = null,
-          )
       )
     }
   }
@@ -2002,13 +1900,19 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   private suspend fun ensureConnectedForCommand(
+    staleSessionGeneration: Long? = null,
     forceReconnect: Boolean = false,
     userInitiated: Boolean = true,
   ): Boolean {
-    if (!forceReconnect && remoteClient.isConnectionHealthy()) return true
+    val initialHealthy = remoteClient.isConnectionHealthy()
+    val alreadyRefreshedSinceStale =
+      staleSessionGeneration != null && remoteClient.currentSessionGeneration() != staleSessionGeneration
+    if (!forceReconnect && initialHealthy && (staleSessionGeneration == null || alreadyRefreshedSinceStale)) {
+      return true
+    }
     if (userInitiated) {
-      // Any explicit user key press, OTT tap, or search immediately clears background
-      // reconnect pause (e.g. after multi-device handoff) and silently reconnects.
+      // Any explicit user key press or OTT tap immediately clears background
+      // reconnect pause (e.g. after sleep or multi-device handoff) and silently reconnects.
       if (autoReconnectPaused) {
         autoReconnectPaused = false
         rapidDropCount = 0
@@ -2018,7 +1922,8 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     } else if (autoReconnectPaused) {
       return false
     }
-    val target = lastActiveTarget ?: pendingTarget ?: resolveLastSavedTarget(_uiState.value) ?: return false
+    val rawTarget = lastActiveTarget ?: pendingTarget ?: resolveLastSavedTarget(_uiState.value) ?: return false
+    val target = resolveFresherTarget(rawTarget) ?: rawTarget
     if (!userInitiated && (userManuallyDisconnected || !_uiState.value.settings.autoReconnectEnabled)) return false
     if (_uiState.value.connectionStatus is ConnectionStatus.Pairing) return false
 
@@ -2028,7 +1933,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     if (existing != null && !existing.isCompleted) {
       val joinedResult =
         withTimeoutOrNull(RECONNECT_BEFORE_RETRY_TIMEOUT_MS) { existing.await() }
-      if (joinedResult == true && remoteClient.isConnectionHealthy()) {
+      val refreshedAfterJoin =
+        staleSessionGeneration == null || remoteClient.currentSessionGeneration() != staleSessionGeneration
+      if (joinedResult == true && remoteClient.isConnectionHealthy() && refreshedAfterJoin) {
         return true
       }
     }
@@ -2038,40 +1945,46 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     return reconnectMutex.withLock {
       if (!userInitiated && autoReconnectPaused) {
         false
-      } else if (!forceReconnect && remoteClient.isConnectionHealthy()) {
-        true
       } else {
-        if (userInitiated) {
-          autoReconnectPaused = false
-          rapidDropCount = 0
-          unexpectedDisconnectRetryCount = 0
-        }
-        val deferred = CompletableDeferred<Boolean>()
-        inFlightReconnect?.complete(false)
-        inFlightReconnect = deferred
-        silentAutoHealInProgress = true
-        pendingTarget = target
-        lastActiveTarget = target
-        navigateToRemoteOnConnect = !_uiState.value.showConnectionHub
-        remoteClient.connect(target.ipAddress, target.controlPort)
-        val event =
-          withTimeoutOrNull(RECONNECT_BEFORE_RETRY_TIMEOUT_MS) {
-            remoteClient.sessionEvent.first {
-              it is RemoteControlClient.SessionEvent.Connected ||
-                it is RemoteControlClient.SessionEvent.PairingRequired ||
-                it is RemoteControlClient.SessionEvent.ConnectionLost ||
-                it is RemoteControlClient.SessionEvent.Error
-            }
+        val currentHealthy = remoteClient.isConnectionHealthy()
+        val refreshedInsideLock =
+          staleSessionGeneration == null || remoteClient.currentSessionGeneration() != staleSessionGeneration
+        if (!forceReconnect && currentHealthy && refreshedInsideLock) {
+          true
+        } else {
+          if (userInitiated) {
+            autoReconnectPaused = false
+            rapidDropCount = 0
+            unexpectedDisconnectRetryCount = 0
           }
-        val connected = event is RemoteControlClient.SessionEvent.Connected
-        deferred.complete(connected)
-        if (inFlightReconnect === deferred) {
-          inFlightReconnect = null
+          val latestTarget = resolveFresherTarget(target) ?: target
+          val deferred = CompletableDeferred<Boolean>()
+          inFlightReconnect?.complete(false)
+          inFlightReconnect = deferred
+          silentAutoHealInProgress = true
+          pendingTarget = latestTarget
+          lastActiveTarget = latestTarget
+          navigateToRemoteOnConnect = !_uiState.value.showConnectionHub
+          remoteClient.connect(latestTarget.ipAddress, latestTarget.controlPort)
+          val event =
+            withTimeoutOrNull(RECONNECT_BEFORE_RETRY_TIMEOUT_MS) {
+              remoteClient.sessionEvent.first {
+                it is RemoteControlClient.SessionEvent.Connected ||
+                  it is RemoteControlClient.SessionEvent.PairingRequired ||
+                  it is RemoteControlClient.SessionEvent.ConnectionLost ||
+                  it is RemoteControlClient.SessionEvent.Error
+              }
+            }
+          val connected = event is RemoteControlClient.SessionEvent.Connected
+          deferred.complete(connected)
+          if (inFlightReconnect === deferred) {
+            inFlightReconnect = null
+          }
+          if (connected) {
+            silentAutoHealInProgress = false
+          }
+          connected
         }
-        if (connected) {
-          silentAutoHealInProgress = false
-        }
-        connected
       }
     }
   }
@@ -2080,9 +1993,16 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     userInitiated: Boolean = true,
     action: suspend () -> Boolean,
   ): Boolean {
+    val wasHealthyBeforeAction = remoteClient.isConnectionHealthy()
+    val generationBeforeAction = remoteClient.currentSessionGeneration()
     if (action()) return true
     if (!userInitiated && autoReconnectPaused) return false
-    return if (ensureConnectedForCommand(forceReconnect = true, userInitiated = userInitiated)) action() else false
+    val staleGen = if (wasHealthyBeforeAction) generationBeforeAction else null
+    return if (ensureConnectedForCommand(staleSessionGeneration = staleGen, userInitiated = userInitiated)) {
+      action()
+    } else {
+      false
+    }
   }
 
   fun clearBannerMessage() {
@@ -2262,114 +2182,6 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update { it.copy(settings = updated) }
   }
 
-  fun updateAutoCheckUpdates(enabled: Boolean) {
-    val updated = _uiState.value.settings.copy(autoCheckUpdates = enabled)
-    prefsStore.saveSettings(updated)
-    _uiState.update { it.copy(settings = updated) }
-    UpdateCheckJobService.syncSchedule(getApplication(), enabled)
-    if (enabled) {
-      checkForUpdates(manual = false)
-    }
-  }
-
-  fun updateReleaseRepoOverride(repo: String) {
-    val updated = _uiState.value.settings.copy(releaseRepoOverride = repo.trim())
-    prefsStore.saveSettings(updated)
-    _uiState.update { it.copy(settings = updated, updateStatusMessage = null) }
-  }
-
-  private fun syncAndCheckUpdatesOnStartup() {
-    val settings = _uiState.value.settings
-    UpdateCheckJobService.syncSchedule(getApplication(), settings.autoCheckUpdates)
-    if (settings.autoCheckUpdates && AppUpdateManager.resolveSource(settings.releaseRepoOverride).isNotBlank()) {
-      checkForUpdates(manual = false)
-    }
-  }
-
-  fun checkForUpdates(manual: Boolean = true) {
-    if (_uiState.value.isCheckingUpdates) return
-    val settings = _uiState.value.settings
-    _uiState.update {
-      it.copy(
-        isCheckingUpdates = true,
-        updateStatusMessage = if (manual) "Checking for updates..." else it.updateStatusMessage,
-      )
-    }
-    viewModelScope.launch(safeCoroutineHandler) {
-      when (val result = AppUpdateManager.checkForUpdate(settings.releaseRepoOverride)) {
-        is UpdateCheckResult.UpdateAvailable -> {
-          val release = result.release
-          val skipped = prefsStore.getSkippedUpdateTag()
-          val shouldSurface = manual || release.tag != skipped
-          if (shouldSurface && release.tag != prefsStore.getLastNotifiedUpdateTag()) {
-            AppUpdateManager.showUpdateNotification(getApplication(), release)
-            prefsStore.setLastNotifiedUpdateTag(release.tag)
-          }
-          _uiState.update {
-            it.copy(
-              isCheckingUpdates = false,
-              availableUpdate = if (shouldSurface) release else it.availableUpdate,
-              showUpdateDialog = if (manual && shouldSurface) true else it.showUpdateDialog,
-              updateStatusMessage = "Update v${release.versionName} available!",
-            )
-          }
-        }
-
-        is UpdateCheckResult.UpToDate -> {
-          _uiState.update {
-            it.copy(
-              isCheckingUpdates = false,
-              availableUpdate = null,
-              updateStatusMessage = "Up to date (v${result.currentVersion})",
-            )
-          }
-        }
-
-        UpdateCheckResult.NotConfigured -> {
-          _uiState.update {
-            it.copy(
-              isCheckingUpdates = false,
-              updateStatusMessage =
-                if (manual) "Set your release source above to enable update checks."
-                else null,
-            )
-          }
-        }
-
-        is UpdateCheckResult.Error -> {
-          _uiState.update {
-            it.copy(
-              isCheckingUpdates = false,
-              updateStatusMessage = if (manual) "Update check failed: ${result.message}" else it.updateStatusMessage,
-            )
-          }
-        }
-      }
-    }
-  }
-
-  fun openUpdateDialog(show: Boolean) {
-    _uiState.update { it.copy(showUpdateDialog = show) }
-  }
-
-  fun downloadAvailableUpdate() {
-    val release = _uiState.value.availableUpdate ?: return
-    AppUpdateManager.openUpdateDownload(getApplication(), release)
-    _uiState.update { it.copy(showUpdateDialog = false) }
-  }
-
-  fun skipAvailableUpdate() {
-    val release = _uiState.value.availableUpdate ?: return
-    prefsStore.setSkippedUpdateTag(release.tag)
-    _uiState.update {
-      it.copy(
-        availableUpdate = null,
-        showUpdateDialog = false,
-        statusBannerMessage = "Skipped update v${release.versionName}",
-      )
-    }
-  }
-
   fun previewFeedback() {
     feedbackManager.trigger(FeedbackCue.CONFIRM_CHIME, _uiState.value.settings)
   }
@@ -2417,7 +2229,6 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         UiLayoutPreset.FULL ->
           current.copy(
             compactMode = false,
-            showQuickSearchBar = true,
             showNavigationRow = true,
             showVolumeAndChannel = true,
             showMediaTransport = true,
@@ -2427,7 +2238,6 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         UiLayoutPreset.MINIMAL ->
           current.copy(
             compactMode = true,
-            showQuickSearchBar = false,
             showNavigationRow = true,
             showVolumeAndChannel = true,
             showMediaTransport = false,
@@ -2436,7 +2246,6 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         UiLayoutPreset.STREAMING ->
           current.copy(
             compactMode = true,
-            showQuickSearchBar = true,
             showNavigationRow = true,
             showVolumeAndChannel = true,
             showMediaTransport = true,
@@ -2613,9 +2422,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   override fun onCleared() {
     super.onCleared()
     releaseHeldKeyIfNeeded()
-    tvVoiceAudioStreamer.stopStreaming()
     ottLaunchJob?.cancel()
     reachabilityProbeJob?.cancel()
+    discoveryBurstJob?.cancel()
     connectionStabilityJob?.cancel()
     autoReconnectJob?.cancel()
     try {
@@ -2640,8 +2449,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     private const val MAX_RAPID_DROP_CYCLES = 3
     private const val MAX_AUTO_RECONNECT_ATTEMPTS = 6
     private val AUTO_RECONNECT_BACKOFF_MS = longArrayOf(500L, 1_000L, 2_000L, 4_000L, 8_000L, 10_000L)
-    private const val RECONNECT_BEFORE_RETRY_TIMEOUT_MS = 3_500L
+    private const val RECONNECT_BEFORE_RETRY_TIMEOUT_MS = 5_000L
     private const val LAN_REACHABILITY_PROBE_TIMEOUT_MS = 450
+    private const val WAKE_DISCOVERY_BURST_MS = 18_000L
     internal const val BACKGROUND_PROACTIVE_RECONNECT_MS = 2_000L
     internal const val WAKE_STALE_SILENCE_MS = 6_000L
   }

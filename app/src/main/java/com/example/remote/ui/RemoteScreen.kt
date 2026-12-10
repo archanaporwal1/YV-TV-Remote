@@ -58,7 +58,6 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -152,23 +151,10 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
       }
     }
 
-  val notificationPermissionLauncher =
-    rememberLauncherForActivityResult(
-      contract = ActivityResultContracts.RequestPermission()
-    ) { _ -> }
-
   var hasMicPermission by remember {
     mutableStateOf(checkPermissionSafe(context, Manifest.permission.RECORD_AUDIO))
   }
-  var autoAssistantFallbackUsedForAttempt by remember { mutableStateOf(false) }
   var voiceLaunchRequestToken by remember { mutableIntStateOf(0) }
-
-  val routeVoiceFailureToTvAssistant: (String) -> Unit = { reason ->
-    if (!autoAssistantFallbackUsedForAttempt) {
-      autoAssistantFallbackUsedForAttempt = true
-      viewModel.fallbackToTvVoiceAssistant(reason)
-    }
-  }
 
   val appContext = remember(context) { context.applicationContext ?: context }
   val speechController =
@@ -179,7 +165,7 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
         onRmsChanged = { level -> viewModel.onVoiceRmsChanged(level) },
         onPartialResult = { partial -> viewModel.onVoicePartialResult(partial) },
         onFinalResult = { transcript -> viewModel.onVoiceFinalResult(transcript) },
-        onError = { errMsg -> routeVoiceFailureToTvAssistant(errMsg) },
+        onError = { errMsg -> viewModel.onVoiceError(errMsg) },
       )
     }
 
@@ -202,16 +188,16 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
         if (!spoken.isNullOrEmpty()) {
           viewModel.onVoiceFinalResult(spoken)
         } else {
-          routeVoiceFailureToTvAssistant("No spoken text captured — sent directly to TV Assistant.")
+          viewModel.onVoiceError("No spoken text captured. Try again or type a command.")
         }
       } else {
-        routeVoiceFailureToTvAssistant("Voice capture cancelled — sent directly to TV Assistant.")
+        viewModel.onVoiceError("Voice capture cancelled.")
       }
     }
 
   val launchSpeechCapture: () -> Unit = {
     if (!checkPermissionSafe(context, Manifest.permission.RECORD_AUDIO)) {
-      routeVoiceFailureToTvAssistant("Microphone permission unavailable — sent directly to TV Assistant.")
+      viewModel.onVoiceError("Microphone permission is required for voice input.")
     } else if (speechController.isAvailable()) {
       speechController.startListening()
     } else {
@@ -224,14 +210,10 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
       if (canResolve) {
         val launched = runCatching { fallbackSpeechLauncher.launch(fallbackIntent) }
         if (launched.isFailure) {
-          routeVoiceFailureToTvAssistant(
-            "On-device speech service is unavailable — sent directly to TV Assistant."
-          )
+          viewModel.onVoiceError("On-device speech service is unavailable. Type a command below.")
         }
       } else {
-        routeVoiceFailureToTvAssistant(
-          "Speech recognition service is unavailable on this phone — sent directly to TV Assistant."
-        )
+        viewModel.onVoiceError("Speech recognition service is unavailable. Type a command below.")
       }
     }
   }
@@ -244,15 +226,12 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
       if (granted) {
         launchSpeechCapture()
       } else {
-        routeVoiceFailureToTvAssistant(
-          "Microphone permission denied — sent directly to TV Assistant."
-        )
+        viewModel.onVoiceError("Microphone permission denied. Type a command below.")
       }
     }
 
   LaunchedEffect(voiceLaunchRequestToken) {
     if (voiceLaunchRequestToken <= 0) return@LaunchedEffect
-    autoAssistantFallbackUsedForAttempt = false
     val micGrantedNow = checkPermissionSafe(context, Manifest.permission.RECORD_AUDIO)
     hasMicPermission = micGrantedNow
     if (micGrantedNow) {
@@ -261,15 +240,12 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
       val permissionRequestResult =
         runCatching { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
       if (permissionRequestResult.isFailure) {
-        routeVoiceFailureToTvAssistant(
-          "Unable to prompt for microphone access — sent directly to TV Assistant."
-        )
+        viewModel.onVoiceError("Unable to prompt for microphone access.")
       }
     }
   }
 
   val triggerVoiceInputFlow: () -> Unit = {
-    autoAssistantFallbackUsedForAttempt = false
     viewModel.openVoiceSheet(true)
     voiceLaunchRequestToken++
   }
@@ -297,11 +273,10 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
   }
 
   LaunchedEffect(uiState.showConnectionHub, hasWifiPermission) {
-    if (uiState.showConnectionHub && hasWifiPermission) {
-      viewModel.startDiscoveryScan()
-    } else if (!uiState.showConnectionHub) {
-      viewModel.stopDiscoveryScan()
-    }
+    viewModel.onHubVisibilityChanged(
+      showHub = uiState.showConnectionHub,
+      hasWifiPermission = hasWifiPermission,
+    )
   }
 
   LaunchedEffect(uiState.statusBannerMessage) {
@@ -363,13 +338,13 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
             onOpenRemote = { viewModel.openRemoteScreen() },
             onSelectProfile = { viewModel.selectProfile(it) },
             onCreateProfileClick = { showCreateProfileDialog = true },
+            onRenameProfileClick = { profileToRename = it },
+            onDeleteProfile = { viewModel.deleteProfile(it.id) },
             onConnectSavedTv = { viewModel.connectToSavedTv(it) },
             onEditSavedTv = { savedTvToEdit = it },
             onDeleteSavedTv = { savedTvToDelete = it },
             onConnectDiscoveredTv = { viewModel.connectToDiscoveredTv(it) },
             onSaveDiscoveredTv = { discoveredToSave = it },
-            onDownloadUpdate = { viewModel.downloadAvailableUpdate() },
-            onOpenUpdateDetails = { viewModel.openUpdateDialog(true) },
             onRepairConnection = { viewModel.repairCurrentTarget() },
           )
         } else {
@@ -380,15 +355,11 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
             onOpenSettings = { viewModel.openSettingsSheet(true) },
             onOpenOttApps = { viewModel.openOttAppsSheet(true) },
             onOpenVoiceInput = triggerVoiceInputFlow,
-            onTriggerTvVoiceAssistant = { viewModel.triggerTvVoiceAssistant() },
             onSwitchInputMode = { viewModel.setInputMode(it) },
             onSendKey = { keyCode, cue -> viewModel.sendKey(keyCode, cue) },
             onKeyHoldStart = { keyCode, cue -> viewModel.onKeyHoldStart(keyCode, cue) },
             onKeyHoldEnd = { keyCode -> viewModel.onKeyHoldEnd(keyCode) },
             onLaunchShortcut = { viewModel.launchShortcut(it) },
-            onOpenAddOttDialog = { showAddOttDialog = true },
-            onDownloadUpdate = { viewModel.downloadAvailableUpdate() },
-            onOpenUpdateDetails = { viewModel.openUpdateDialog(true) },
             onRetryConnection = { viewModel.retryCurrentTarget() },
             onRepairConnection = { viewModel.repairCurrentTarget() },
           )
@@ -491,37 +462,12 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
     SettingsModalSheet(
       uiState = uiState,
       onDismiss = { viewModel.openSettingsSheet(false) },
-      onOpenCustomizeUi = {
-        viewModel.openSettingsSheet(false)
-        viewModel.openCustomizeUiSheet(true)
-      },
-      onSelectThemeMode = { viewModel.setThemeMode(it) },
       onToggleHaptics = { viewModel.updateHapticsEnabled(it) },
       onToggleSound = { viewModel.updateSoundEnabled(it) },
       onChangeSoundVolume = { viewModel.updateSoundVolume(it) },
       onToggleHardwareVolumeKeys = { viewModel.updateHardwareVolumeKeysEnabled(it) },
       onTestFeedback = { viewModel.previewFeedback() },
       onToggleAutoReconnect = { viewModel.updateAutoReconnect(it) },
-      onToggleAutoCheckUpdates = { enabled ->
-        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-          if (!checkPermissionSafe(context, Manifest.permission.POST_NOTIFICATIONS)) {
-            runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
-          }
-        }
-        viewModel.updateAutoCheckUpdates(enabled)
-      },
-      onChangeReleaseRepo = { viewModel.updateReleaseRepoOverride(it) },
-      onCheckUpdatesNow = { viewModel.checkForUpdates(manual = true) },
-      onOpenAvailableUpdate = {
-        viewModel.openSettingsSheet(false)
-        viewModel.openUpdateDialog(true)
-      },
-      onSelectProfile = { viewModel.selectProfile(it) },
-      onCreateProfileClick = { showCreateProfileDialog = true },
-      onRenameProfileClick = { profileToRename = it },
-      onDeleteProfile = { viewModel.deleteProfile(it.id) },
-      onEditSavedTv = { savedTvToEdit = it },
-      onDeleteSavedTv = { savedTvToDelete = it },
     )
   }
 
@@ -536,7 +482,6 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
       onUpdatePreferences = { transform -> viewModel.updateUiPreferences(transform) },
       onToggleShortcut = { viewModel.toggleShortcutEnabled(it) },
       onSelectAllShortcuts = { viewModel.selectAllShortcuts() },
-      onOpenAddOttDialog = { showAddOttDialog = true },
       onEditCustomShortcut = { customOttToEdit = it },
       onDeleteCustomShortcut = { viewModel.deleteCustomOttShortcut(it) },
       onResetDefaults = { viewModel.resetUiPreferences() },
@@ -585,16 +530,6 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
     )
   }
 
-  val availableUpdate = uiState.availableUpdate
-  if (uiState.showUpdateDialog && availableUpdate != null) {
-    AppUpdateReleaseDialog(
-      release = availableUpdate,
-      onDownload = { viewModel.downloadAvailableUpdate() },
-      onSkipVersion = { viewModel.skipAvailableUpdate() },
-      onDismiss = { viewModel.openUpdateDialog(false) },
-    )
-  }
-
   if (uiState.showOttAppsSheet) {
     val ottShortcuts =
       remember(uiState.uiPreferences.enabledShortcutIds, uiState.uiPreferences.customShortcuts) {
@@ -607,31 +542,7 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
       verifiedOnTvIds = uiState.verifiedOnTvShortcutIds,
       onLaunchShortcut = { viewModel.launchShortcut(it) },
       onAddOttApp = { showAddOttDialog = true },
-      onOpenCustomize = {
-        viewModel.openOttAppsSheet(false)
-        viewModel.openCustomizeUiSheet(true)
-      },
       onDismiss = { viewModel.openOttAppsSheet(false) },
-    )
-  }
-
-  if (uiState.showKeyboardSheet) {
-    KeyboardSearchSheet(
-      imeState = uiState.tvImeState,
-      onDismiss = { viewModel.openKeyboardSheet(false) },
-      onLiveTextChange = { newText, prevText, inputMode ->
-        viewModel.sendKeyboardLiveText(newText, prevText, inputMode)
-      },
-      onSubmitSearch = { text, inputMode ->
-        viewModel.submitKeyboardSearch(text, inputMode)
-      },
-      onSendKey = { keyCode, cue -> viewModel.sendKeyboardKey(keyCode, cue) },
-      onKeyHoldStart = { keyCode, cue -> viewModel.onKeyHoldStart(keyCode, cue) },
-      onKeyHoldEnd = { keyCode -> viewModel.onKeyHoldEnd(keyCode) },
-      onOpenVoiceInput = {
-        viewModel.openKeyboardSheet(false)
-        triggerVoiceInputFlow()
-      },
     )
   }
 
@@ -645,16 +556,13 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
         viewModel.openVoiceSheet(false)
       },
       onStartListening = {
-        autoAssistantFallbackUsedForAttempt = false
         if (checkPermissionSafe(context, Manifest.permission.RECORD_AUDIO)) {
           hasMicPermission = true
           launchSpeechCapture()
         } else {
           val res = runCatching { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
           if (res.isFailure) {
-            routeVoiceFailureToTvAssistant(
-              "Unable to open microphone prompt — sent directly to TV Assistant."
-            )
+            viewModel.onVoiceError("Unable to open microphone prompt. Type a command below.")
           }
         }
       },
@@ -663,17 +571,10 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
         viewModel.onVoiceListeningStopped()
       },
       onRequestMicPermission = {
-        autoAssistantFallbackUsedForAttempt = false
         val res = runCatching { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
         if (res.isFailure) {
-          routeVoiceFailureToTvAssistant(
-            "Unable to open microphone prompt — sent directly to TV Assistant."
-          )
+          viewModel.onVoiceError("Unable to open microphone prompt. Type a command below.")
         }
-      },
-      onTriggerTvAssistant = {
-        speechController.stopListening()
-        viewModel.triggerTvVoiceAssistant()
       },
       onRunVoiceCommandText = { phrase ->
         speechController.stopListening()
@@ -696,15 +597,11 @@ fun RemoteControlScreen(
   onOpenSettings: () -> Unit,
   onOpenOttApps: () -> Unit = {},
   onOpenVoiceInput: () -> Unit = {},
-  onTriggerTvVoiceAssistant: () -> Unit = {},
   onSwitchInputMode: (RemoteInputMode) -> Unit,
   onSendKey: (RemoteKeyCode, FeedbackCue) -> Unit,
   onKeyHoldStart: (RemoteKeyCode, FeedbackCue) -> Unit = { _, _ -> },
   onKeyHoldEnd: (RemoteKeyCode) -> Unit = {},
   onLaunchShortcut: (TvAppShortcut) -> Unit,
-  onOpenAddOttDialog: () -> Unit,
-  onDownloadUpdate: () -> Unit,
-  onOpenUpdateDetails: () -> Unit,
   onRetryConnection: () -> Unit = {},
   onRepairConnection: () -> Unit = {},
 ) {
@@ -746,10 +643,7 @@ fun RemoteControlScreen(
       val bottomHeaderSpacing = if (availHeight < 640.dp) 4.dp else 8.dp
       val isCompactHeight = availHeight < 640.dp
       val hasErrorBanner = uiState.connectionStatus is ConnectionStatus.Error
-      val hasUpdateBanner = uiState.availableUpdate != null
-      val bannerReserve =
-        (if (hasErrorBanner) 86.dp else 0.dp) +
-          (if (hasUpdateBanner) 66.dp else 0.dp)
+      val bannerReserve = if (hasErrorBanner) 86.dp else 0.dp
       val showNav = uiPrefs.showNavigationRow
       val showVol = uiPrefs.showVolumeAndChannel
       val showMedia = uiPrefs.showMediaTransport
@@ -763,7 +657,7 @@ fun RemoteControlScreen(
         RemoteTopTelemetryBar(
           status = uiState.connectionStatus,
           activeProfileName = activeProfileName,
-          activeTvAppLabel = uiState.tvImeState.appLabel,
+          activeTvAppLabel = uiState.activeTvAppLabel,
           latencyMs = uiState.connectionLatencyMs,
           isWifiConnected = uiState.isWifiConnected,
           narrowWidth = isNarrowWidth,
@@ -853,14 +747,6 @@ fun RemoteControlScreen(
             }
           }
 
-          uiState.availableUpdate?.let { release ->
-            UpdateAvailableBannerCard(
-              release = release,
-              onDownloadClick = onDownloadUpdate,
-              onDetailsClick = onOpenUpdateDetails,
-            )
-          }
-
           if (isWideLayout) {
             val wideSpacing = if (availWidth >= 760.dp) 24.dp else 16.dp
             Row(
@@ -868,7 +754,7 @@ fun RemoteControlScreen(
                 Modifier
                   .fillMaxWidth()
                   .then(
-                    if (!uiPrefs.showStreamingShortcuts && !hasErrorBanner && !hasUpdateBanner) {
+                    if (!uiPrefs.showStreamingShortcuts && !hasErrorBanner) {
                       Modifier.heightIn(min = realBodyBudget)
                     } else {
                       Modifier
@@ -876,7 +762,7 @@ fun RemoteControlScreen(
                   ),
               horizontalArrangement = Arrangement.spacedBy(wideSpacing),
               verticalAlignment =
-                if (!uiPrefs.showStreamingShortcuts && !hasErrorBanner && !hasUpdateBanner) {
+                if (!uiPrefs.showStreamingShortcuts && !hasErrorBanner) {
                   Alignment.CenterVertically
                 } else {
                   Alignment.Top
@@ -887,7 +773,7 @@ fun RemoteControlScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(adaptiveGap),
               ) {
-                ModeAndKeyboardHeaderRow(
+                ModeAndAppsHeaderRow(
                   mode = uiState.inputMode,
                   narrowWidth = isNarrowWidth,
                   modifier =
@@ -940,7 +826,6 @@ fun RemoteControlScreen(
                     isListening = uiState.voiceState.isListening,
                     volumeState = uiState.tvVolumeState,
                     onOpenVoiceInput = onOpenVoiceInput,
-                    onTriggerTvAssistant = onTriggerTvVoiceAssistant,
                     compact = compact,
                     targetConsoleHeight = adaptiveConsoleHeight,
                   )
@@ -948,7 +833,6 @@ fun RemoteControlScreen(
                   CompactVoiceQuickStrip(
                     isListening = uiState.voiceState.isListening,
                     onOpenVoiceInput = onOpenVoiceInput,
-                    onTriggerTvAssistant = onTriggerTvVoiceAssistant,
                   )
                 }
                 AnimatedVisibility(visible = uiPrefs.showMediaTransport) {
@@ -967,15 +851,14 @@ fun RemoteControlScreen(
                     columns = uiPrefs.shortcutColumns,
                     compact = compact,
                     verifiedOnTvIds = uiState.verifiedOnTvShortcutIds,
-                    onOpenCustomize = onOpenCustomizeUi,
-                    onAddOttApp = onOpenAddOttDialog,
+                    onOpenCustomize = null,
+                    onAddOttApp = null,
                   )
                 }
               }
             }
           } else {
-            val shouldBalancePortrait =
-              !uiPrefs.showStreamingShortcuts && !hasErrorBanner && !hasUpdateBanner
+            val shouldBalancePortrait = !uiPrefs.showStreamingShortcuts && !hasErrorBanner
             Column(
               modifier =
                 Modifier
@@ -992,7 +875,7 @@ fun RemoteControlScreen(
                   Arrangement.spacedBy(adaptiveGap)
                 },
             ) {
-              ModeAndKeyboardHeaderRow(
+              ModeAndAppsHeaderRow(
                 mode = uiState.inputMode,
                 narrowWidth = isNarrowWidth,
                 modifier =
@@ -1042,7 +925,6 @@ fun RemoteControlScreen(
                   isListening = uiState.voiceState.isListening,
                   volumeState = uiState.tvVolumeState,
                   onOpenVoiceInput = onOpenVoiceInput,
-                  onTriggerTvAssistant = onTriggerTvVoiceAssistant,
                   compact = compact,
                   targetConsoleHeight = adaptiveConsoleHeight,
                 )
@@ -1050,7 +932,6 @@ fun RemoteControlScreen(
                 CompactVoiceQuickStrip(
                   isListening = uiState.voiceState.isListening,
                   onOpenVoiceInput = onOpenVoiceInput,
-                  onTriggerTvAssistant = onTriggerTvVoiceAssistant,
                 )
               }
 
@@ -1071,14 +952,14 @@ fun RemoteControlScreen(
                   columns = uiPrefs.shortcutColumns,
                   compact = compact,
                   verifiedOnTvIds = uiState.verifiedOnTvShortcutIds,
-                  onOpenCustomize = onOpenCustomizeUi,
-                  onAddOttApp = onOpenAddOttDialog,
+                  onOpenCustomize = null,
+                  onAddOttApp = null,
                 )
               }
             }
           }
 
-          if (uiPrefs.showStreamingShortcuts || hasErrorBanner || hasUpdateBanner) {
+          if (uiPrefs.showStreamingShortcuts || hasErrorBanner) {
             Spacer(Modifier.height(6.dp))
           }
           }
@@ -1354,7 +1235,7 @@ private fun RemoteTopTelemetryBar(
 }
 
 @Composable
-private fun ModeAndKeyboardHeaderRow(
+private fun ModeAndAppsHeaderRow(
   mode: RemoteInputMode,
   narrowWidth: Boolean = false,
   modifier: Modifier = Modifier,
@@ -1414,77 +1295,42 @@ private fun ModeAndKeyboardHeaderRow(
 private fun CompactVoiceQuickStrip(
   isListening: Boolean,
   onOpenVoiceInput: () -> Unit,
-  onTriggerTvAssistant: () -> Unit,
 ) {
   BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
     val narrow = maxWidth < 330.dp
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 10.dp),
+    TactileKeyButton(
+      onClick = onOpenVoiceInput,
+      contentDescription = "Voice Command",
+      shape = RoundedCornerShape(16.dp),
+      containerColor =
+        if (isListening) MaterialTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+      borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+      modifier = Modifier.fillMaxWidth().height(48.dp).testTag("btn_voice_mic"),
     ) {
-      TactileKeyButton(
-        onClick = onOpenVoiceInput,
-        contentDescription = "Voice Command",
-        shape = RoundedCornerShape(16.dp),
-        containerColor =
-          if (isListening) MaterialTheme.colorScheme.primary
-          else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-        modifier = Modifier.weight(1.15f).height(48.dp).testTag("btn_voice_mic"),
+      Row(
+        modifier = Modifier.padding(horizontal = if (narrow) 10.dp else 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
       ) {
-        Row(
-          modifier = Modifier.padding(horizontal = if (narrow) 6.dp else 10.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(if (narrow) 4.dp else 6.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Mic,
-            contentDescription = "Voice Command Microphone",
-            tint =
-              if (isListening) MaterialTheme.colorScheme.onPrimary
-              else MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp),
-          )
-          Text(
-            text = if (isListening) "Listening…" else if (narrow) "Voice" else "Voice Command",
-            style = if (narrow) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color =
-              if (isListening) MaterialTheme.colorScheme.onPrimary
-              else MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-      }
-
-      TactileKeyButton(
-        onClick = onTriggerTvAssistant,
-        contentDescription = "TV Assistant",
-        shape = RoundedCornerShape(16.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
-        borderColor = MaterialTheme.colorScheme.outlineVariant,
-        modifier = Modifier.weight(0.85f).height(48.dp).testTag("btn_tv_voice_assist"),
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = if (narrow) 6.dp else 12.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(if (narrow) 4.dp else 6.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Tv,
-            contentDescription = "TV Assistant",
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp),
-          )
-          Text(
-            text = "Assistant",
-            style = if (narrow) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
+        Icon(
+          imageVector = Icons.Rounded.Mic,
+          contentDescription = "Voice Command Microphone",
+          tint =
+            if (isListening) MaterialTheme.colorScheme.onPrimary
+            else MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(18.dp),
+        )
+        Text(
+          text = if (isListening) "Listening…" else if (narrow) "Voice" else "Voice Command",
+          style = if (narrow) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.SemiBold,
+          color =
+            if (isListening) MaterialTheme.colorScheme.onPrimary
+            else MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
       }
     }
   }
@@ -1499,7 +1345,6 @@ private fun OttAppsDrawerSheet(
   verifiedOnTvIds: Set<String>,
   onLaunchShortcut: (TvAppShortcut) -> Unit,
   onAddOttApp: () -> Unit,
-  onOpenCustomize: () -> Unit,
   onDismiss: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1550,16 +1395,6 @@ private fun OttAppsDrawerSheet(
           }
         }
         IconButton(
-          onClick = onOpenCustomize,
-          modifier = Modifier.size(48.dp).testTag("ott_apps_customize_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Tune,
-            contentDescription = "Customize OTT Apps",
-            tint = MaterialTheme.colorScheme.primary,
-          )
-        }
-        IconButton(
           onClick = onDismiss,
           modifier = Modifier.size(48.dp).testTag("ott_apps_close_button"),
         ) {
@@ -1576,7 +1411,7 @@ private fun OttAppsDrawerSheet(
         columns = columns,
         compact = compact,
         verifiedOnTvIds = verifiedOnTvIds,
-        onOpenCustomize = onOpenCustomize,
+        onOpenCustomize = null,
         onAddOttApp = onAddOttApp,
       )
     }

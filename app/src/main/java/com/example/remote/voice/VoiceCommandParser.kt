@@ -16,18 +16,12 @@ sealed class ParsedVoiceCommand {
     val shortcut: TvAppShortcut,
     val label: String,
   ) : ParsedVoiceCommand()
-
-  data class SearchOrType(
-    val query: String,
-    val label: String,
-  ) : ParsedVoiceCommand()
 }
 
 object VoiceCommandParser {
 
   private val politePrefixes = listOf("please ", "can you ", "hey tv ", "tv ")
   private val ottVerbs = listOf("open ", "launch ", "start ", "run ", "switch to ", "go to ")
-  private val searchPrefixes = listOf("search for ", "search ", "find ", "look up ", "play ")
 
   fun parse(
     transcript: String,
@@ -83,34 +77,7 @@ object VoiceCommandParser {
       )
     }
 
-    // 3. Explicit search / query command
-    val strippedLower = strippedRaw.lowercase()
-    for (prefix in searchPrefixes) {
-      if (strippedLower.startsWith(prefix)) {
-        val cleaned = strippedRaw.substring(prefix.length).trim()
-        if (cleaned.isNotEmpty()) {
-          return ParsedVoiceCommand.SearchOrType(
-            query = cleaned,
-            label = "Searching TV for \"$cleaned\"",
-          )
-        }
-      } else if (normalized.startsWith(prefix)) {
-        val cleaned = normalized.removePrefix(prefix).trim()
-        if (cleaned.isNotEmpty()) {
-          return ParsedVoiceCommand.SearchOrType(
-            query = cleaned,
-            label = "Searching TV for \"$cleaned\"",
-          )
-        }
-      }
-    }
-
-    // 4. Fallback: send natural speech as TV search query
-    val fallbackQuery = strippedRaw.ifBlank { raw }
-    return ParsedVoiceCommand.SearchOrType(
-      query = fallbackQuery,
-      label = "Searching TV for \"$fallbackQuery\"",
-    )
+    return null
   }
 
   private fun matchDirectKeyCommand(normalized: String): ParsedVoiceCommand.SendKey? {
@@ -186,9 +153,6 @@ object VoiceCommandParser {
 
       "right", "move right", "go right" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_DPAD_RIGHT, "D-Pad Right", FeedbackCue.NAV_TICK)
-
-      "assistant", "google assistant", "voice assistant" ->
-        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_VOICE_ASSIST, "TV Assistant", FeedbackCue.POWER_OR_APP)
 
       else -> null
     }

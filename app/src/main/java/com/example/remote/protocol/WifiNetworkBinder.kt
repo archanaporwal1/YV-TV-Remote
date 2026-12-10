@@ -2,6 +2,7 @@ package com.example.remote.protocol
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -176,6 +177,20 @@ object WifiNetworkBinder {
     } finally {
       runCatching { socket?.close() }
     }
+  }
+
+  fun isWifiTransportAvailable(context: Context?): Boolean =
+    findActiveWifiNetwork(context) != null
+
+  fun buildLinkSignature(linkProperties: LinkProperties?): String {
+    if (linkProperties == null) return ""
+    val iface = linkProperties.interfaceName.orEmpty()
+    val addrs =
+      linkProperties.linkAddresses
+        .mapNotNull { it.address?.hostAddress?.takeIf { addr -> !addr.contains(':') } }
+        .sorted()
+        .joinToString(",")
+    return "$iface|$addrs"
   }
 
   fun isLanIpv4Address(address: InetAddress?): Boolean {

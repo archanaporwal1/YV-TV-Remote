@@ -25,8 +25,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,25 +41,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BookmarkAdd
-import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SettingsRemote
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.WifiFind
@@ -107,13 +100,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.BuildConfig
 import com.example.R
 import com.example.remote.data.SavedTvConnection
 import com.example.remote.data.UserProfile
 import com.example.remote.discovery.DiscoveredTv
-import com.example.remote.update.AppUpdateManager
-import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.JetBrainsMonoFamily
 import kotlin.math.roundToInt
 
@@ -129,13 +119,13 @@ fun ConnectionHubView(
   onOpenRemote: () -> Unit,
   onSelectProfile: (String) -> Unit,
   onCreateProfileClick: () -> Unit,
+  onRenameProfileClick: (UserProfile) -> Unit = {},
+  onDeleteProfile: (UserProfile) -> Unit = {},
   onConnectSavedTv: (SavedTvConnection) -> Unit,
   onEditSavedTv: (SavedTvConnection) -> Unit,
   onDeleteSavedTv: (SavedTvConnection) -> Unit,
   onConnectDiscoveredTv: (DiscoveredTv) -> Unit,
   onSaveDiscoveredTv: (DiscoveredTv) -> Unit,
-  onDownloadUpdate: () -> Unit,
-  onOpenUpdateDetails: () -> Unit,
   onRepairConnection: (ConnectionStatus.Error) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
@@ -244,7 +234,6 @@ fun ConnectionHubView(
           status = uiState.connectionStatus,
           latencyMs = uiState.connectionLatencyMs,
           isWifiConnected = uiState.isWifiConnected,
-          onOpenRemote = onOpenRemote,
           onRetryConnection = { errorState ->
             errorState.targetIp?.let { ip ->
               onConnectDiscoveredTv(
@@ -261,18 +250,12 @@ fun ConnectionHubView(
         )
       }
 
-      uiState.availableUpdate?.let { release ->
-        item {
-          UpdateAvailableBannerCard(
-            release = release,
-            onDownloadClick = onDownloadUpdate,
-            onDetailsClick = onOpenUpdateDetails,
-          )
-        }
-      }
-
       // User Profiles Bar
       item {
+        val activeProfile =
+          remember(uiState.profiles, uiState.activeProfileId) {
+            uiState.profiles.firstOrNull { it.id == uiState.activeProfileId } ?: uiState.profiles.firstOrNull()
+          }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -283,18 +266,50 @@ fun ConnectionHubView(
               text = "USER PROFILES",
               style = MaterialTheme.typography.labelMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.weight(1f),
             )
-            TextButton(
-              onClick = onCreateProfileClick,
-              modifier = Modifier.testTag("add_profile_button"),
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
             ) {
-              Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-              )
-              Spacer(Modifier.width(4.dp))
-              Text("New Profile", maxLines = 1, softWrap = false)
+              if (activeProfile != null) {
+                IconButton(
+                  onClick = { onRenameProfileClick(activeProfile) },
+                  modifier = Modifier.size(48.dp).testTag("edit_active_profile_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = "Rename ${activeProfile.name}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+                if (uiState.profiles.size > 1) {
+                  IconButton(
+                    onClick = { onDeleteProfile(activeProfile) },
+                    modifier = Modifier.size(48.dp).testTag("delete_active_profile_button"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.DeleteOutline,
+                      contentDescription = "Delete ${activeProfile.name}",
+                      tint = MaterialTheme.colorScheme.error,
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+                }
+              }
+              TextButton(
+                onClick = onCreateProfileClick,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.height(48.dp).testTag("add_profile_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Add,
+                  contentDescription = null,
+                  modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("New", maxLines = 1, softWrap = false)
+              }
             }
           }
 
@@ -884,7 +899,6 @@ private fun ConnectionStatusHeroCard(
   status: ConnectionStatus,
   latencyMs: Int?,
   isWifiConnected: Boolean,
-  onOpenRemote: () -> Unit,
   onRetryConnection: (ConnectionStatus.Error) -> Unit,
   onRepairConnection: (ConnectionStatus.Error) -> Unit,
 ) {
@@ -925,105 +939,39 @@ private fun ConnectionStatusHeroCard(
         when (currentStatus) {
           is ConnectionStatus.Connected -> {
             val latencySuffix = if (latencyMs != null) " • ${latencyMs}ms" else ""
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-              val stackAction = maxWidth < 310.dp
-              if (stackAction) {
-                Column(
-                  modifier = Modifier.fillMaxWidth(),
-                  verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                  Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                  ) {
-                    Box(
-                      modifier =
-                        Modifier
-                          .size(40.dp)
-                          .clip(CircleShape)
-                          .background(MaterialTheme.colorScheme.primaryContainer),
-                      contentAlignment = Alignment.Center,
-                    ) {
-                      Icon(
-                        imageVector = Icons.Rounded.CastConnected,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                      )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                      Text(
-                        text = currentStatus.displayName,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                      )
-                      Text(
-                        text = "TLS Connected • ${currentStatus.ipAddress}:${currentStatus.port}$latencySuffix",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.tertiary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                      )
-                    }
-                  }
-                  Button(
-                    onClick = onOpenRemote,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("hero_open_remote_button"),
-                  ) {
-                    Text("Open Remote", maxLines = 1, softWrap = false)
-                  }
-                }
-              } else {
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                  Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f),
-                  ) {
-                    Box(
-                      modifier =
-                        Modifier
-                          .size(44.dp)
-                          .clip(CircleShape)
-                          .background(MaterialTheme.colorScheme.primaryContainer),
-                      contentAlignment = Alignment.Center,
-                    ) {
-                      Icon(
-                        imageVector = Icons.Rounded.CastConnected,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                      )
-                    }
-                    Column {
-                      Text(
-                        text = currentStatus.displayName,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                      )
-                      Text(
-                        text = "TLS Connected • ${currentStatus.ipAddress}:${currentStatus.port}$latencySuffix",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.tertiary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                      )
-                    }
-                  }
-                  Button(
-                    onClick = onOpenRemote,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                    modifier = Modifier.height(48.dp).testTag("hero_open_remote_button"),
-                  ) {
-                    Text("Remote", maxLines = 1, softWrap = false)
-                  }
-                }
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              Box(
+                modifier =
+                  Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.CastConnected,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                )
+              }
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = currentStatus.displayName,
+                  style = MaterialTheme.typography.titleMedium,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = "TLS Connected • ${currentStatus.ipAddress}:${currentStatus.port}$latencySuffix",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.tertiary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
               }
             }
           }
@@ -1424,29 +1372,17 @@ private fun DiscoveredTvCard(
   }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsModalSheet(
   uiState: RemoteUiState,
   onDismiss: () -> Unit,
-  onOpenCustomizeUi: () -> Unit,
-  onSelectThemeMode: (AppThemeMode) -> Unit,
   onToggleHaptics: (Boolean) -> Unit,
   onToggleSound: (Boolean) -> Unit,
   onChangeSoundVolume: (Float) -> Unit,
   onToggleHardwareVolumeKeys: (Boolean) -> Unit = {},
   onTestFeedback: () -> Unit,
   onToggleAutoReconnect: (Boolean) -> Unit,
-  onToggleAutoCheckUpdates: (Boolean) -> Unit,
-  onChangeReleaseRepo: (String) -> Unit,
-  onCheckUpdatesNow: () -> Unit,
-  onOpenAvailableUpdate: () -> Unit,
-  onSelectProfile: (String) -> Unit,
-  onCreateProfileClick: () -> Unit,
-  onRenameProfileClick: (UserProfile) -> Unit,
-  onDeleteProfile: (UserProfile) -> Unit,
-  onEditSavedTv: (SavedTvConnection) -> Unit,
-  onDeleteSavedTv: (SavedTvConnection) -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   ModalBottomSheet(
@@ -1478,131 +1414,6 @@ fun SettingsModalSheet(
               imageVector = Icons.Rounded.Close,
               contentDescription = "Close Settings",
             )
-          }
-        }
-      }
-
-      // Customize UI & Remote Layout Card
-      item {
-        val prefs = uiState.uiPreferences
-        Surface(
-          color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f),
-          shape = RoundedCornerShape(18.dp),
-          border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
-          modifier =
-            Modifier
-              .fillMaxWidth()
-              .clip(RoundedCornerShape(18.dp))
-              .clickable(onClick = onOpenCustomizeUi)
-              .testTag("settings_customize_ui_button"),
-        ) {
-          Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-          ) {
-            Box(
-              modifier =
-                Modifier
-                  .size(40.dp)
-                  .clip(CircleShape)
-                  .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Tune,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-              )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "Customize UI & Layout",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-              )
-              Text(
-                text =
-                  "${prefs.themeMode.displayName} mode • ${prefs.accentTheme.displayName} • ${if (prefs.compactMode) "Compact" else "Standard"} • ${prefs.enabledShortcutIds.size} OTT apps",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            Icon(
-              imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-              contentDescription = "Open UI Customization",
-              tint = MaterialTheme.colorScheme.primary,
-            )
-          }
-        }
-      }
-
-      // Theme Mode (System / Dark / Light)
-      item {
-        Surface(
-          color = MaterialTheme.colorScheme.surfaceVariant,
-          shape = RoundedCornerShape(18.dp),
-          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            Text(
-              text = "THEME MODE",
-              style = MaterialTheme.typography.labelMedium,
-              color = MaterialTheme.colorScheme.primary,
-            )
-            FlowRow(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              AppThemeMode.entries.forEach { mode ->
-                val selected = uiState.uiPreferences.themeMode == mode
-                val icon =
-                  when (mode) {
-                    AppThemeMode.SYSTEM -> Icons.Rounded.BrightnessAuto
-                    AppThemeMode.DARK -> Icons.Rounded.DarkMode
-                    AppThemeMode.LIGHT -> Icons.Rounded.LightMode
-                  }
-                FilterChip(
-                  selected = selected,
-                  onClick = { onSelectThemeMode(mode) },
-                  leadingIcon = {
-                    Icon(
-                      imageVector = icon,
-                      contentDescription = null,
-                      modifier = Modifier.size(16.dp),
-                    )
-                  },
-                  label = {
-                    Text(
-                      text = mode.displayName,
-                      maxLines = 1,
-                      softWrap = false,
-                    )
-                  },
-                  colors =
-                    FilterChipDefaults.filterChipColors(
-                      selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                      selectedLabelColor = MaterialTheme.colorScheme.primary,
-                      selectedLeadingIconColor = MaterialTheme.colorScheme.primary,
-                    ),
-                  border =
-                    FilterChipDefaults.filterChipBorder(
-                      enabled = true,
-                      selected = selected,
-                      borderColor = MaterialTheme.colorScheme.outline,
-                      selectedBorderColor = MaterialTheme.colorScheme.primary,
-                    ),
-                  modifier = Modifier.testTag("settings_theme_mode_${mode.storageKey}"),
-                )
-              }
-            }
           }
         }
       }
@@ -1817,267 +1628,6 @@ fun SettingsModalSheet(
                 ),
               modifier = Modifier.testTag("settings_autoreconnect_switch"),
             )
-          }
-        }
-      }
-
-      // App Updates Section
-      item {
-        var repoInput by remember {
-          mutableStateOf(uiState.settings.releaseRepoOverride)
-        }
-        val repoPlaceholder =
-          BuildConfig.RELEASE_REPO.trim().ifBlank { "e.g. https://yourview.in/update-manifest.json" }
-        Surface(
-          color = MaterialTheme.colorScheme.surfaceVariant,
-          shape = RoundedCornerShape(18.dp),
-          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-          ) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Text(
-                text = "APP UPDATES",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-              )
-              Text(
-                text = "v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text("Auto-Notify New Releases", style = MaterialTheme.typography.titleSmall)
-                Text(
-                  "Automatically check & notify when a new version is published",
-                  style = MaterialTheme.typography.bodyMedium,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-              Switch(
-                checked = uiState.settings.autoCheckUpdates,
-                onCheckedChange = onToggleAutoCheckUpdates,
-                colors =
-                  SwitchDefaults.colors(
-                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                    checkedTrackColor = MaterialTheme.colorScheme.primary,
-                  ),
-                modifier = Modifier.testTag("settings_autoupdate_switch"),
-              )
-            }
-
-            OutlinedTextField(
-              value = repoInput,
-              onValueChange = {
-                repoInput = it
-                onChangeReleaseRepo(it)
-              },
-              label = { Text("Release Source (URL or owner/repo)") },
-              placeholder = { Text(repoPlaceholder) },
-              singleLine = true,
-              modifier = Modifier.fillMaxWidth().testTag("settings_release_repo_input"),
-            )
-
-            uiState.updateStatusMessage?.let { statusMsg ->
-              Text(
-                text = statusMsg,
-                style = MaterialTheme.typography.bodySmall,
-                color =
-                  if (uiState.availableUpdate != null) MaterialTheme.colorScheme.primary
-                  else MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              OutlinedButton(
-                onClick = onCheckUpdatesNow,
-                enabled = !uiState.isCheckingUpdates,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.weight(1f).testTag("settings_check_updates_button"),
-              ) {
-                if (uiState.isCheckingUpdates) {
-                  CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                  Spacer(Modifier.width(8.dp))
-                }
-                Text("Check Now", maxLines = 1, softWrap = false)
-              }
-
-              if (uiState.availableUpdate != null) {
-                Button(
-                  onClick = onOpenAvailableUpdate,
-                  colors =
-                    ButtonDefaults.buttonColors(
-                      containerColor = MaterialTheme.colorScheme.primary,
-                      contentColor = MaterialTheme.colorScheme.onPrimary,
-                    ),
-                  modifier = Modifier.weight(1f).testTag("settings_install_update_button"),
-                ) {
-                  Text("Update", maxLines = 1, softWrap = false)
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // User Profiles Management
-      item {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = "USER PROFILES",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-          )
-          TextButton(
-            onClick = onCreateProfileClick,
-            modifier = Modifier.testTag("settings_add_profile_button"),
-          ) {
-            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("Add Profile")
-          }
-        }
-      }
-
-      items(uiState.profiles, key = { "settings_prof_${it.id}" }) { profile ->
-        val isSelected = profile.id == uiState.activeProfileId
-        Surface(
-          color = MaterialTheme.colorScheme.surfaceVariant,
-          shape = RoundedCornerShape(14.dp),
-          border =
-            BorderStroke(
-              1.dp,
-              if (isSelected) MaterialTheme.colorScheme.primary
-              else MaterialTheme.colorScheme.outlineVariant,
-            ),
-          modifier =
-            Modifier
-              .fillMaxWidth()
-              .clip(RoundedCornerShape(14.dp))
-              .clickable { onSelectProfile(profile.id) },
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Person,
-              contentDescription = null,
-              tint =
-                if (isSelected) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = profile.name,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-              )
-              if (isSelected) {
-                Text(
-                  text = "Active Profile",
-                  style = MaterialTheme.typography.labelMedium,
-                  color = MaterialTheme.colorScheme.primary,
-                )
-              }
-            }
-            IconButton(
-              onClick = { onRenameProfileClick(profile) },
-              modifier = Modifier.size(48.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Edit,
-                contentDescription = "Rename ${profile.name}",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            if (uiState.profiles.size > 1) {
-              IconButton(
-                onClick = { onDeleteProfile(profile) },
-                modifier = Modifier.size(48.dp),
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.DeleteOutline,
-                  contentDescription = "Delete ${profile.name}",
-                  tint = MaterialTheme.colorScheme.error,
-                )
-              }
-            }
-          }
-        }
-      }
-
-      // Saved Connections Quick Management
-      if (uiState.savedConnections.isNotEmpty()) {
-        item {
-          Text(
-            text = "SAVED TV CONNECTIONS",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(top = 6.dp),
-          )
-        }
-        items(uiState.savedConnections, key = { "settings_tv_${it.id}" }) { tv ->
-          Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text(tv.customName, style = MaterialTheme.typography.titleSmall)
-                Text(
-                  text = "${tv.ipAddress}:${tv.port}",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-              IconButton(
-                onClick = { onEditSavedTv(tv) },
-                modifier = Modifier.size(48.dp),
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.Edit,
-                  contentDescription = "Edit ${tv.customName}",
-                )
-              }
-              IconButton(
-                onClick = { onDeleteSavedTv(tv) },
-                modifier = Modifier.size(48.dp),
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.DeleteOutline,
-                  contentDescription = "Delete ${tv.customName}",
-                  tint = MaterialTheme.colorScheme.error,
-                )
-              }
-            }
           }
         }
       }

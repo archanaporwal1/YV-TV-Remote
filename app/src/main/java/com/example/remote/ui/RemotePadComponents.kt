@@ -49,7 +49,6 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.TouchApp
-import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -744,7 +743,6 @@ fun VolumeAndChannelPod(
   isListening: Boolean = false,
   volumeState: TvVolumeState = TvVolumeState(),
   onOpenVoiceInput: () -> Unit = {},
-  onTriggerTvAssistant: () -> Unit = {},
   modifier: Modifier = Modifier,
   compact: Boolean = false,
   targetConsoleHeight: Dp = Dp.Unspecified,
@@ -752,8 +750,8 @@ fun VolumeAndChannelPod(
   val consoleHeight =
     if (targetConsoleHeight.isSpecified) targetConsoleHeight.coerceIn(146.dp, 204.dp)
     else if (compact) 154.dp else 166.dp
-  val centerGap = if (consoleHeight <= 152.dp) 4.dp else 6.dp
-  val centerButtonHeight = ((consoleHeight - centerGap * 2) / 3f).coerceAtLeast(46.dp)
+  val centerGap = if (consoleHeight <= 152.dp) 6.dp else 8.dp
+  val centerButtonHeight = ((consoleHeight - centerGap) / 2f).coerceIn(48.dp, 88.dp)
   val volDownInteraction = remember { MutableInteractionSource() }
   val volUpInteraction = remember { MutableInteractionSource() }
   val chDownInteraction = remember { MutableInteractionSource() }
@@ -884,7 +882,7 @@ fun VolumeAndChannelPod(
       }
     }
 
-    // Center Quick-Action Stack: Voice Mic • Mute • TV Assistant
+    // Center Quick-Action Stack: Voice Mic • Mute
     Column(
       modifier = Modifier.weight(centerWeight).fillMaxSize(),
       verticalArrangement = Arrangement.SpaceBetween,
@@ -958,36 +956,6 @@ fun VolumeAndChannelPod(
             color =
               if (volumeState.isMuted) MaterialTheme.colorScheme.error
               else MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-      }
-
-      TactileKeyButton(
-        onClick = onTriggerTvAssistant,
-        contentDescription = "TV Assistant",
-        shape = RoundedCornerShape(18.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
-        borderColor = MaterialTheme.colorScheme.outlineVariant,
-        modifier = Modifier.fillMaxWidth().height(centerButtonHeight).testTag("btn_tv_voice_assist"),
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(centerInnerGap),
-          modifier = Modifier.padding(horizontal = centerInnerPad),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Tv,
-            contentDescription = "TV Assistant",
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(centerIconSize),
-          )
-          Text(
-            text = "Assistant",
-            style = if (isNarrowConsole) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
@@ -1196,7 +1164,7 @@ fun StreamingShortcutsGrid(
           Text(
             text = "${verifiedOnTvIds.size} synced on your TV",
             style = MaterialTheme.typography.labelSmall,
-            color = Color(0xFF10B981),
+            color = MaterialTheme.colorScheme.tertiary,
           )
         }
       }
@@ -1259,7 +1227,15 @@ fun StreamingShortcutsGrid(
               color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-              text = "Tap Customize UI or Add App to pick your favorite OTT apps.",
+              text =
+                when {
+                  onOpenCustomize != null && onAddOttApp != null ->
+                    "Tap Customize UI or Add App to pick your favorite OTT apps."
+                  onAddOttApp != null ->
+                    "Tap Add App to add streaming shortcuts, or enable apps in Customize UI."
+                  else ->
+                    "Enable OTT apps in Customize UI."
+                },
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1304,7 +1280,7 @@ fun StreamingShortcutsGrid(
                           .padding(top = 7.dp, end = 7.dp)
                           .size(7.dp)
                           .clip(CircleShape)
-                          .background(Color(0xFF10B981))
+                          .background(MaterialTheme.colorScheme.tertiary)
                           .testTag("verified_tv_dot_${shortcut.id}"),
                     )
                   }

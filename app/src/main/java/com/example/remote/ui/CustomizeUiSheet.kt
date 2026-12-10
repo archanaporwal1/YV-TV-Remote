@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
@@ -83,7 +82,6 @@ fun CustomizeUiSheet(
   onUpdatePreferences: ((RemoteUiPreferences) -> RemoteUiPreferences) -> Unit,
   onToggleShortcut: (String) -> Unit,
   onSelectAllShortcuts: () -> Unit,
-  onOpenAddOttDialog: () -> Unit,
   onEditCustomShortcut: (TvAppShortcut) -> Unit,
   onDeleteCustomShortcut: (String) -> Unit,
   onResetDefaults: () -> Unit,
@@ -510,59 +508,13 @@ fun CustomizeUiSheet(
                   style = MaterialTheme.typography.labelMedium,
                   color = MaterialTheme.colorScheme.primary,
                 )
-                Row(
-                  horizontalArrangement = Arrangement.spacedBy(2.dp),
-                  verticalAlignment = Alignment.CenterVertically,
+                TextButton(
+                  onClick = onSelectAllShortcuts,
+                  modifier = Modifier.testTag("pref_ott_select_all"),
                 ) {
-                  TextButton(
-                    onClick = onOpenAddOttDialog,
-                    modifier = Modifier.testTag("pref_add_ott_button"),
-                  ) {
-                    Icon(
-                      imageVector = Icons.Rounded.Add,
-                      contentDescription = null,
-                      modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("Add App", maxLines = 1, softWrap = false)
-                  }
-                  TextButton(
-                    onClick = onSelectAllShortcuts,
-                    modifier = Modifier.testTag("pref_ott_select_all"),
-                  ) {
-                    Text("Select All", maxLines = 1, softWrap = false)
-                  }
+                  Text("Select All", maxLines = 1, softWrap = false)
                 }
               }
-
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
-                Text(
-                  text = "Apps per row",
-                  style = MaterialTheme.typography.bodyMedium,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  modifier = Modifier.weight(1f),
-                )
-                listOf(2, 3, 4).forEach { cols ->
-                  val selected = uiPrefs.shortcutColumns == cols
-                  FilterChip(
-                    selected = selected,
-                    onClick = { onUpdatePreferences { it.copy(shortcutColumns = cols) } },
-                    label = { Text("$cols") },
-                    colors =
-                      FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.primary,
-                      ),
-                    modifier = Modifier.testTag("pref_ott_cols_$cols"),
-                  )
-                }
-              }
-
-              HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
               Row(
                 modifier = Modifier.fillMaxWidth(),

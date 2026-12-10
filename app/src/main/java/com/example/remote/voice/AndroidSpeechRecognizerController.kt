@@ -1,28 +1,13 @@
 package com.example.remote.voice
 
-import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import androidx.core.content.ContextCompat
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
@@ -104,7 +89,7 @@ class AndroidSpeechRecognizerController(
               if (top.isNotEmpty()) {
                 runCatching { onFinalResult(top) }
               } else {
-                runCatching { onError("Didn't catch that. Switched to TV Assistant.") }
+                runCatching { onError("Didn't catch that. Try saying \"Volume up\", \"Pause\", or \"Open Netflix\".") }
               }
             }
 
@@ -187,123 +172,5 @@ class AndroidSpeechRecognizerController(
         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer is busy."
         else -> "Voice recognition unavailable (code $errorCode)."
       }
-  }
-}
-
-class TvVoiceAudioStreamer(
-  context: Context,
-  private val scope: CoroutineScope,
-  private val sendBegin: suspend (Int) -> Boolean,
-  private val sendPayload: suspend (ByteArray) -> Boolean,
-  private val sendEnd: suspend (Int) -> Boolean,
-  private val onStopped: () -> Unit = {},
-) {
-  private val appContext = context.applicationContext ?: context
-  private var streamingJob: Job? = null
-
-  @SuppressLint("MissingPermission")
-  fun startStreaming(sessionId: Int) {
-    stopStreaming()
-    val hasPermission =
-      runCatching {
-        ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
-          PackageManager.PERMISSION_GRANTED
-      }.getOrDefault(false)
-
-    if (!hasPermission) {
-      runCatching { onStopped() }
-      return
-    }
-
-    streamingJob =
-      scope.launch(Dispatchers.IO) {
-        val sampleRate = 16_000
-        val minBuf =
-          runCatching {
-            AudioRecord.getMinBufferSize(
-              sampleRate,
-              AudioFormat.CHANNEL_IN_MONO,
-              AudioFormat.ENCODING_PCM_16BIT,
-            )
-          }.getOrDefault(0)
-        if (minBuf <= 0) {
-          runCatching { onStopped() }
-          return@launch
-        }
-        val bufferSize = maxOf(minBuf, 4096)
-        var recorder: AudioRecord? = null
-        var didSendBegin = false
-        try {
-          recorder = createAudioRecordWithFallback(sampleRate, bufferSize)
-          if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
-            return@launch
-          }
-          if (!sendBegin(sessionId)) {
-            return@launch
-          }
-          didSendBegin = true
-          recorder.startRecording()
-          val chunk = ByteArray(2048)
-          while (isActive) {
-            val read = recorder.read(chunk, 0, chunk.size)
-            if (read > 0) {
-              val ok = sendPayload(chunk.copyOf(read))
-              if (!ok) break
-            } else if (read < 0) {
-              break
-            }
-          }
-        } catch (ce: CancellationException) {
-          throw ce
-        } catch (_: Throwable) {
-        } finally {
-          runCatching { recorder?.stop() }
-          runCatching { recorder?.release() }
-          if (didSendBegin) {
-            withContext(NonCancellable) {
-              try {
-                sendEnd(sessionId)
-              } catch (_: Throwable) {
-              }
-            }
-          }
-          runCatching { onStopped() }
-        }
-      }
-  }
-
-  @SuppressLint("MissingPermission")
-  private fun createAudioRecordWithFallback(sampleRate: Int, bufferSize: Int): AudioRecord? {
-    val sources =
-      intArrayOf(
-        MediaRecorder.AudioSource.VOICE_RECOGNITION,
-        MediaRecorder.AudioSource.MIC,
-      )
-    for (source in sources) {
-      val candidate =
-        try {
-          AudioRecord(
-            source,
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            bufferSize,
-          )
-        } catch (_: Throwable) {
-          null
-        }
-      if (candidate != null) {
-        if (candidate.state == AudioRecord.STATE_INITIALIZED) {
-          return candidate
-        }
-        runCatching { candidate.release() }
-      }
-    }
-    return null
-  }
-
-  fun stopStreaming() {
-    streamingJob?.cancel()
-    streamingJob = null
   }
 }

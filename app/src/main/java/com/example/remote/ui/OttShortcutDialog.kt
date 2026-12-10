@@ -209,7 +209,7 @@ fun AddOrEditOttShortcutDialog(
               Text(
                 text = "DETECTED ON YOUR TV",
                 style = MaterialTheme.typography.labelMedium,
-                color = Color(0xFF10B981),
+                color = MaterialTheme.colorScheme.tertiary,
               )
               QuickAddOttChipRow(
                 presets = availableDetectedOnTv,

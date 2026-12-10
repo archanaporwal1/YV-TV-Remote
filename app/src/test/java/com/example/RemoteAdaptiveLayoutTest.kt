@@ -85,9 +85,6 @@ class RemoteAdaptiveLayoutTest {
             onSwitchInputMode = {},
             onSendKey = { _, _ -> },
             onLaunchShortcut = {},
-            onOpenAddOttDialog = {},
-            onDownloadUpdate = {},
-            onOpenUpdateDetails = {},
           )
         }
       }

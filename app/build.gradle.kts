@@ -16,8 +16,6 @@ android {
   val ciVersionCode = (project.findProperty("APP_VERSION_CODE") as String?)?.toIntOrNull() ?: 1
   val ciVersionName =
     (project.findProperty("APP_VERSION_NAME") as String?)?.trim()?.takeIf { it.isNotEmpty() } ?: "1.0"
-  val ciReleaseRepo =
-    (project.findProperty("RELEASE_REPO") as String?)?.trim()?.replace("\"", "").orEmpty()
 
   defaultConfig {
     applicationId = "in.yourview.yvtvremote"
@@ -25,8 +23,6 @@ android {
     targetSdk = 36
     versionCode = ciVersionCode
     versionName = ciVersionName
-
-    buildConfigField("String", "RELEASE_REPO", "\"$ciReleaseRepo\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

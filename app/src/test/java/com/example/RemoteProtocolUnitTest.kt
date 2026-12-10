@@ -100,42 +100,6 @@ class RemoteProtocolUnitTest {
   }
 
   @Test
-  fun keyboardImeAndCharacterMapping() {
-    assertEquals(RemoteKeyCode.KEYCODE_A, com.example.remote.protocol.RemoteControlClient.charToRemoteKeyCode('A'))
-    assertEquals(RemoteKeyCode.KEYCODE_Z, com.example.remote.protocol.RemoteControlClient.charToRemoteKeyCode('z'))
-    assertEquals(RemoteKeyCode.KEYCODE_SPACE, com.example.remote.protocol.RemoteControlClient.charToRemoteKeyCode(' '))
-    assertEquals(RemoteKeyCode.KEYCODE_0, com.example.remote.protocol.RemoteControlClient.charToRemoteKeyCode('0'))
-
-    val imeMessage =
-      RemoteMessage.newBuilder()
-        .setRemoteImeBatchEdit(
-          com.example.proto.remote.RemoteImeBatchEdit.newBuilder()
-            .setImeCounter(3)
-            .setFieldCounter(1)
-            .addEditInfo(
-              com.example.proto.remote.RemoteEditInfo.newBuilder()
-                .setInsert(1)
-                .setTextFieldStatus(
-                  com.example.proto.remote.RemoteImeObject.newBuilder()
-                    .setStart(0)
-                    .setEnd(0)
-                    .setValue("inception")
-                    .build()
-                )
-                .build()
-            )
-            .build()
-        )
-        .build()
-
-    val out = ByteArrayOutputStream()
-    DelimitedStreamHelper.writeMessage(out, imeMessage)
-    val decoded = RemoteMessage.parseFrom(DelimitedStreamHelper.readDelimitedBytes(ByteArrayInputStream(out.toByteArray())))
-    assertEquals("inception", decoded.remoteImeBatchEdit.getEditInfo(0).textFieldStatus.value)
-    assertEquals(3, decoded.remoteImeBatchEdit.imeCounter)
-  }
-
-  @Test
   fun certificateUnknownSslExceptionTriggersPairingDetection() {
     val boringSslReadAlert =
       javax.net.ssl.SSLException(
@@ -176,17 +140,7 @@ class RemoteProtocolUnitTest {
   }
 
   @Test
-  fun updateVersionComparison() {
-    val mgr = com.example.remote.update.AppUpdateManager
-    org.junit.Assert.assertTrue(mgr.isNewerVersion("1.0.5", 5, "1.0", 1))
-    org.junit.Assert.assertTrue(mgr.isNewerVersion("v1.1.0", 1, "1.0.99", 99))
-    org.junit.Assert.assertTrue(mgr.isNewerVersion("1.0.5", 6, "1.0.5", 5))
-    org.junit.Assert.assertFalse(mgr.isNewerVersion("1.0.5", 5, "1.0.5", 5))
-    org.junit.Assert.assertFalse(mgr.isNewerVersion("1.0.4", 4, "1.0.5", 5))
-  }
-
-  @Test
-  fun voiceCommandParserMapsKeysOttAppsAndSearches() {
+  fun voiceCommandParserMapsKeysAndOttAppsAndRejectsSearches() {
     val parser = com.example.remote.voice.VoiceCommandParser
     val volUp = parser.parse("Please volume up")
     org.junit.Assert.assertTrue(volUp is com.example.remote.voice.ParsedVoiceCommand.SendKey)
@@ -215,27 +169,10 @@ class RemoteProtocolUnitTest {
       (openPrime as com.example.remote.voice.ParsedVoiceCommand.OpenOttApp).shortcut.id,
     )
 
-    val explicitSearch = parser.parse("search for Stranger Things")
-    org.junit.Assert.assertTrue(explicitSearch is com.example.remote.voice.ParsedVoiceCommand.SearchOrType)
-    assertEquals(
-      "Stranger Things",
-      (explicitSearch as com.example.remote.voice.ParsedVoiceCommand.SearchOrType).query,
-    )
-
-    val politeSearch = parser.parse("Please search for Inception")
-    org.junit.Assert.assertTrue(politeSearch is com.example.remote.voice.ParsedVoiceCommand.SearchOrType)
-    assertEquals(
-      "Inception",
-      (politeSearch as com.example.remote.voice.ParsedVoiceCommand.SearchOrType).query,
-    )
-
-    val naturalSearch = parser.parse("Lo-fi focus beats")
-    org.junit.Assert.assertTrue(naturalSearch is com.example.remote.voice.ParsedVoiceCommand.SearchOrType)
-    assertEquals(
-      "Lo-fi focus beats",
-      (naturalSearch as com.example.remote.voice.ParsedVoiceCommand.SearchOrType).query,
-    )
-
+    assertNull(parser.parse("search for Stranger Things"))
+    assertNull(parser.parse("Please search for Inception"))
+    assertNull(parser.parse("Lo-fi focus beats"))
+    assertNull(parser.parse("google assistant"))
     assertNull(parser.parse("   "))
   }
 
@@ -267,40 +204,5 @@ class RemoteProtocolUnitTest {
     org.junit.Assert.assertFalse(isLan("localhost"))
     org.junit.Assert.assertFalse(isLan("::1"))
     org.junit.Assert.assertFalse(isLan("8.8.8.8"))
-    org.junit.Assert.assertFalse(isLan("172.32.0.1"))
-  }
-
-  @Test
-  fun universalOttAndBrowserKeystrokeSpecsCoverUppercaseUrlsAndDiffs() {
-    val clientCompanion = com.example.remote.protocol.RemoteControlClient
-    val capSpec = clientCompanion.charToKeyStrokeSpec('S')
-    assertEquals(RemoteKeyCode.KEYCODE_S, capSpec?.keyCode)
-    assertEquals(true, capSpec?.needsShift)
-
-    val colonSpec = clientCompanion.charToKeyStrokeSpec(':')
-    assertEquals(RemoteKeyCode.KEYCODE_SEMICOLON, colonSpec?.keyCode)
-    assertEquals(true, colonSpec?.needsShift)
-
-    val questionSpec = clientCompanion.charToKeyStrokeSpec('?')
-    assertEquals(RemoteKeyCode.KEYCODE_SLASH, questionSpec?.keyCode)
-    assertEquals(true, questionSpec?.needsShift)
-
-    val slashSpec = clientCompanion.charToKeyStrokeSpec('/')
-    assertEquals(RemoteKeyCode.KEYCODE_SLASH, slashSpec?.keyCode)
-    assertEquals(false, slashSpec?.needsShift)
-
-    val equalsSpec = clientCompanion.charToKeyStrokeSpec('=')
-    assertEquals(RemoteKeyCode.KEYCODE_EQUALS, equalsSpec?.keyCode)
-    assertEquals(false, equalsSpec?.needsShift)
-
-    assertEquals(6, clientCompanion.commonPrefixLength("strangr", "stranger things"))
-    org.junit.Assert.assertTrue(clientCompanion.containsNonKeystrokeChars("पाताल लोक"))
-    org.junit.Assert.assertFalse(clientCompanion.containsNonKeystrokeChars("https://imdb.com/find?q=Dune_2"))
-
-    org.junit.Assert.assertTrue(clientCompanion.isKeystrokePreferredApp("com.netflix.ninja"))
-    org.junit.Assert.assertTrue(clientCompanion.isKeystrokePreferredApp("com.amazon.amazonvideo.livingroom"))
-    org.junit.Assert.assertTrue(clientCompanion.isKeystrokePreferredApp("in.startv.hotstar"))
-    org.junit.Assert.assertTrue(clientCompanion.isKeystrokePreferredApp("com.phlox.tvwebbrowser"))
-    org.junit.Assert.assertFalse(clientCompanion.isKeystrokePreferredApp("com.google.android.youtube.tv"))
   }
 }

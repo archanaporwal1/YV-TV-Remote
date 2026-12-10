@@ -6,19 +6,14 @@ import com.example.proto.remote.RemoteAppLinkLaunchRequest
 import com.example.proto.remote.RemoteConfigure
 import com.example.proto.remote.RemoteDeviceInfo
 import com.example.proto.remote.RemoteDirection
-import com.example.proto.remote.RemoteEditInfo
-import com.example.proto.remote.RemoteImeBatchEdit
-import com.example.proto.remote.RemoteImeObject
 import com.example.proto.remote.RemoteKeyCode
 import com.example.proto.remote.RemoteKeyInject
 import com.example.proto.remote.RemoteMessage
 import com.example.proto.remote.RemotePingRequest
 import com.example.proto.remote.RemotePingResponse
 import com.example.proto.remote.RemoteSetActive
-import com.example.proto.remote.RemoteVoiceBegin
-import com.example.proto.remote.RemoteVoiceEnd
-import com.example.proto.remote.RemoteVoicePayload
 import com.example.remote.data.OttLaunchPlan
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -35,7 +30,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -51,16 +45,6 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLSocket
-
-data class TvImeState(
-  val imeCounter: Int = 0,
-  val fieldCounter: Int = 0,
-  val currentText: String = "",
-  val fieldLabel: String = "",
-  val appLabel: String = "",
-  val appPackage: String = "",
-  val isImeRequested: Boolean = false,
-)
 
 data class TvVolumeState(
   val level: Int = 0,
@@ -113,17 +97,22 @@ class RemoteControlClient(
   private val _sessionEvent = MutableStateFlow<SessionEvent>(SessionEvent.Disconnected)
   val sessionEvent: StateFlow<SessionEvent> = _sessionEvent.asStateFlow()
 
-  private val _imeState = MutableStateFlow(TvImeState())
-  val imeState: StateFlow<TvImeState> = _imeState.asStateFlow()
+  private val _sessionTransitions = MutableSharedFlow<SessionEvent>(extraBufferCapacity = 64)
+  val sessionTransitions: SharedFlow<SessionEvent> = _sessionTransitions.asSharedFlow()
+
+  private fun emitSessionEvent(event: SessionEvent) {
+    _sessionEvent.value = event
+    _sessionTransitions.tryEmit(event)
+  }
+
+  private val _activeTvAppLabel = MutableStateFlow("")
+  val activeTvAppLabel: StateFlow<String> = _activeTvAppLabel.asStateFlow()
 
   private val _volumeState = MutableStateFlow(TvVolumeState())
   val volumeState: StateFlow<TvVolumeState> = _volumeState.asStateFlow()
 
   private val _appLinkErrors = MutableSharedFlow<String>(extraBufferCapacity = 32)
   val appLinkErrors: SharedFlow<String> = _appLinkErrors.asSharedFlow()
-
-  private val _voiceSessionRequest = MutableStateFlow<Int?>(null)
-  val voiceSessionRequest: StateFlow<Int?> = _voiceSessionRequest.asStateFlow()
 
   private val _detectedTvApp = MutableSharedFlow<DetectedTvAppSignal>(extraBufferCapacity = 16)
   val detectedTvApp: SharedFlow<DetectedTvAppSignal> = _detectedTvApp.asSharedFlow()
@@ -150,6 +139,12 @@ class RemoteControlClient(
   private val pingSequence = AtomicInteger(1)
   private val lastPingSeqSent = AtomicInteger(0)
   private val lastPingSentAtNs = AtomicLong(0L)
+  private val sessionGenerationCounter = AtomicLong(0L)
+  private val pingPongSignal = java.util.concurrent.atomic.AtomicReference<CompletableDeferred<Boolean>?>(null)
+
+  fun currentSessionGeneration(): Long = sessionGenerationCounter.get()
+
+  fun supportsActivePingCheck(): Boolean = serverSendsPings || serverAnswersClientPings
 
   fun isConnectionHealthy(): Boolean {
     val sock = socket ?: return false
@@ -172,9 +167,9 @@ class RemoteControlClient(
 
   suspend fun connect(host: String, port: Int = DEFAULT_REMOTE_PORT) {
     teardownSessionOnly()
-    _sessionEvent.value = SessionEvent.Connecting
-    _imeState.value = TvImeState()
-    _voiceSessionRequest.value = null
+    sessionGenerationCounter.incrementAndGet()
+    emitSessionEvent(SessionEvent.Connecting)
+    _activeTvAppLabel.value = ""
     _connectionLatencyMs.value = null
     connectStartedAtMs = System.currentTimeMillis()
 
@@ -231,16 +226,18 @@ class RemoteControlClient(
           runCatching { sslSocket?.close() }
           runCatching { plainSocket?.close() }
           if (isCertificateOrHandshakeError(e)) {
-            _sessionEvent.value =
+            emitSessionEvent(
               SessionEvent.PairingRequired(
                 reason = "TV requires pairing before remote control access (${e.message ?: "TLS rejected"}).",
                 isExplicitTlsRejection = true,
               )
+            )
           } else {
-            _sessionEvent.value =
+            emitSessionEvent(
               SessionEvent.ConnectionLost(
                 e.message ?: "TV connection interrupted during handshake.",
               )
+            )
           }
           false
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -251,8 +248,9 @@ class RemoteControlClient(
           runCatching { sslSocket?.close() }
           runCatching { plainSocket?.close() }
           if (t is VirtualMachineError) throw t
-          _sessionEvent.value =
+          emitSessionEvent(
             SessionEvent.Error(t.message ?: "Unable to connect to $host:$port.")
+          )
           false
         }
       }
@@ -276,8 +274,9 @@ class RemoteControlClient(
       if (serverSendsPings) {
         if (silentMs >= staleConnectionTimeoutMs) {
           if (sessionScope.isActive && socket === sslSocket) {
-            _sessionEvent.value =
+            emitSessionEvent(
               SessionEvent.ConnectionLost("TV heartbeat timed out after ${silentMs}ms of silence.")
+            )
             cleanupSocketOnly(expectedSocket = sslSocket)
           }
           break
@@ -296,8 +295,9 @@ class RemoteControlClient(
         silentMs >= staleConnectionTimeoutMs
       ) {
         if (sessionScope.isActive && socket === sslSocket) {
-          _sessionEvent.value =
+          emitSessionEvent(
             SessionEvent.ConnectionLost("TV did not respond to keepalive heartbeat.")
+          )
           cleanupSocketOnly(expectedSocket = sslSocket)
         }
         break
@@ -323,6 +323,23 @@ class RemoteControlClient(
         )
         .build()
     return sendRemoteMessage(ping, expectedSocket = targetSocket)
+  }
+
+  suspend fun verifyLivenessWithPing(timeoutMs: Long = 500L): Boolean {
+    val sock = socket ?: return false
+    if (!isConnectionHealthy()) return false
+    val signal = CompletableDeferred<Boolean>()
+    pingPongSignal.getAndSet(signal)?.complete(false)
+    return try {
+      val sent = sendKeepalivePing(sock)
+      if (!sent) {
+        false
+      } else {
+        withTimeoutOrNull(timeoutMs) { signal.await() } == true
+      }
+    } finally {
+      pingPongSignal.compareAndSet(signal, null)
+    }
   }
 
   private suspend fun runReaderLoop(sslSocket: SSLSocket, sessionScope: CoroutineScope) {
@@ -362,6 +379,7 @@ class RemoteControlClient(
 
         lastInboundAtMs = System.currentTimeMillis()
         unansweredClientPings.set(0)
+        pingPongSignal.getAndSet(null)?.complete(true)
         hasReceivedMessage = true
         val message = RemoteMessage.parseFrom(frameBytes)
 
@@ -381,7 +399,7 @@ class RemoteControlClient(
                 _connectionLatencyMs.value =
                   ((System.currentTimeMillis() - connectStartedAtMs).coerceIn(1L, 9_999L)).toInt()
               }
-              _sessionEvent.value = SessionEvent.Connected
+              emitSessionEvent(SessionEvent.Connected)
             }
           }
           message.hasRemoteSetActive() -> {
@@ -401,7 +419,7 @@ class RemoteControlClient(
                 _connectionLatencyMs.value =
                   ((System.currentTimeMillis() - connectStartedAtMs).coerceIn(1L, 9_999L)).toInt()
               }
-              _sessionEvent.value = SessionEvent.Connected
+              emitSessionEvent(SessionEvent.Connected)
             }
           }
           message.hasRemotePingRequest() -> {
@@ -427,59 +445,14 @@ class RemoteControlClient(
             }
           }
           message.hasRemoteImeKeyInject() -> {
-            val imeInject = message.remoteImeKeyInject
-            val status = imeInject.textFieldStatus
-            val appPkg = imeInject.appInfo.appPackage.trim()
-            val appLbl = imeInject.appInfo.label.trim()
-            val fieldLabelText = status.label.trim()
-            val isSearchFieldFocused =
-              status.counterField > 0 &&
-                (fieldLabelText.contains("search", ignoreCase = true) ||
-                  fieldLabelText.contains("find", ignoreCase = true))
-            _imeState.update { current ->
-              val switchedApp =
-                appPkg.isNotEmpty() &&
-                  current.appPackage.isNotEmpty() &&
-                  !appPkg.equals(current.appPackage, ignoreCase = true)
-              val hasZeroCounters = status.counterField == 0 && imeInject.appInfo.counter == 0
-              val nextImeRequested =
-                when {
-                  isSearchFieldFocused -> true
-                  switchedApp || hasZeroCounters -> false
-                  else -> current.isImeRequested
-                }
-              current.copy(
-                imeCounter = imeInject.appInfo.counter,
-                fieldCounter = status.counterField,
-                currentText = status.value,
-                fieldLabel = if (switchedApp) fieldLabelText else fieldLabelText.ifBlank { current.fieldLabel },
-                appLabel = appLbl.ifBlank { current.appLabel },
-                appPackage = appPkg.ifBlank { current.appPackage },
-                isImeRequested = nextImeRequested,
-              )
+            val appInfo = message.remoteImeKeyInject.appInfo
+            val appPkg = appInfo.appPackage.trim()
+            val appLbl = appInfo.label.trim()
+            if (appLbl.isNotEmpty()) {
+              _activeTvAppLabel.value = appLbl
             }
             if (appPkg.isNotEmpty()) {
               _detectedTvApp.tryEmit(DetectedTvAppSignal(packageName = appPkg, label = appLbl))
-            }
-          }
-          message.hasRemoteImeShowRequest() -> {
-            val status = message.remoteImeShowRequest.remoteTextFieldStatus
-            _imeState.update { current ->
-              current.copy(
-                fieldCounter = status.counterField,
-                currentText = status.value,
-                fieldLabel = status.label.ifBlank { current.fieldLabel },
-                isImeRequested = true,
-              )
-            }
-          }
-          message.hasRemoteImeBatchEdit() -> {
-            val batch = message.remoteImeBatchEdit
-            _imeState.update { current ->
-              current.copy(
-                imeCounter = batch.imeCounter,
-                fieldCounter = batch.fieldCounter,
-              )
             }
           }
           message.hasRemoteStart() -> {
@@ -487,7 +460,7 @@ class RemoteControlClient(
               _connectionLatencyMs.value =
                 ((System.currentTimeMillis() - connectStartedAtMs).coerceIn(1L, 9_999L)).toInt()
             }
-            _sessionEvent.value = SessionEvent.Connected
+            emitSessionEvent(SessionEvent.Connected)
           }
           message.hasRemoteSetVolumeLevel() -> {
             val vol = message.remoteSetVolumeLevel
@@ -499,12 +472,6 @@ class RemoteControlClient(
                 playerModel = vol.playerModel.trim(),
                 isAvailable = vol.volumeMax > 0 || vol.volumeMuted || vol.volumeLevel > 0,
               )
-          }
-          message.hasRemoteVoiceBegin() -> {
-            _voiceSessionRequest.value = message.remoteVoiceBegin.sessionId
-          }
-          message.hasRemoteVoiceEnd() -> {
-            _voiceSessionRequest.value = null
           }
           message.hasRemoteError() -> {
             val err = message.remoteError
@@ -527,7 +494,7 @@ class RemoteControlClient(
                 // Non-fatal command error on an already established session: keep TLS socket open
               }
               else -> {
-                _sessionEvent.value = SessionEvent.Error("Remote session error reported by TV.")
+                emitSessionEvent(SessionEvent.Error("Remote session error reported by TV."))
                 break
               }
             }
@@ -538,17 +505,19 @@ class RemoteControlClient(
         val prevEvent = _sessionEvent.value
         cleanupSocketOnly(expectedSocket = sslSocket)
         if (!hasReceivedMessage && prevEvent == SessionEvent.Connecting) {
-          _sessionEvent.value =
+          emitSessionEvent(
             SessionEvent.PairingRequired(
               reason = "TV closed the remote channel before handshake completed.",
               isExplicitTlsRejection = false,
             )
+          )
         } else if (
           prevEvent == SessionEvent.Connected ||
           prevEvent == SessionEvent.Connecting
         ) {
-          _sessionEvent.value =
+          emitSessionEvent(
             SessionEvent.ConnectionLost("TV connection closed while idle or switching devices.")
+          )
         }
       }
     } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -557,22 +526,25 @@ class RemoteControlClient(
       if (sessionScope.isActive && socket === sslSocket) {
         cleanupSocketOnly(expectedSocket = sslSocket)
         if (isCertificateOrHandshakeError(e)) {
-          _sessionEvent.value =
+          emitSessionEvent(
             SessionEvent.PairingRequired(
               reason = "Certificate not trusted by TV (${e.message ?: "SSLException"}).",
               isExplicitTlsRejection = true,
             )
+          )
         } else {
-          _sessionEvent.value =
+          emitSessionEvent(
             SessionEvent.ConnectionLost(e.message ?: "TLS connection to TV was interrupted.")
+          )
         }
       }
     } catch (t: Throwable) {
       if (t is VirtualMachineError) throw t
       if (sessionScope.isActive && socket === sslSocket) {
         cleanupSocketOnly(expectedSocket = sslSocket)
-        _sessionEvent.value =
+        emitSessionEvent(
           SessionEvent.ConnectionLost(t.message ?: "Connection to TV was interrupted.")
+        )
       }
     } finally {
       cleanupSocketOnly(expectedSocket = sslSocket)
@@ -629,117 +601,6 @@ class RemoteControlClient(
           RemoteKeyInject.newBuilder()
             .setKeyCode(keyCode)
             .setDirection(direction)
-            .build()
-        )
-        .build()
-    return sendRemoteMessage(message)
-  }
-
-  suspend fun sendImeText(newText: String, previousLength: Int): Boolean {
-    val state = _imeState.value
-    val imeObject =
-      RemoteImeObject.newBuilder()
-        .setStart(0)
-        .setEnd(previousLength.coerceAtLeast(0))
-        .setValue(newText)
-        .build()
-
-    val editInfo =
-      RemoteEditInfo.newBuilder()
-        .setInsert(1)
-        .setTextFieldStatus(imeObject)
-        .build()
-
-    val batchEdit =
-      RemoteImeBatchEdit.newBuilder()
-        .setImeCounter(state.imeCounter)
-        .setFieldCounter(state.fieldCounter)
-        .addEditInfo(editInfo)
-        .build()
-
-    val message =
-      RemoteMessage.newBuilder()
-        .setRemoteImeBatchEdit(batchEdit)
-        .build()
-
-    val sent = sendRemoteMessage(message)
-    if (sent) {
-      _imeState.update { it.copy(currentText = newText) }
-    }
-    return sent
-  }
-
-  private suspend fun sendCharKey(ch: Char): Boolean {
-    val spec = charToKeyStrokeSpec(ch) ?: return true
-    if (!spec.needsShift) {
-      return sendKey(spec.keyCode, RemoteDirection.SHORT)
-    }
-    if (!sendKey(RemoteKeyCode.KEYCODE_SHIFT_LEFT, RemoteDirection.START_LONG)) return false
-    val sentChar = sendKey(spec.keyCode, RemoteDirection.SHORT)
-    val releasedShift = sendKey(RemoteKeyCode.KEYCODE_SHIFT_LEFT, RemoteDirection.END_LONG)
-    return sentChar && releasedShift
-  }
-
-  suspend fun sendTextAsKeyEvents(text: String): Boolean {
-    if (text.isEmpty()) return true
-    for (ch in text) {
-      if (!sendCharKey(ch)) return false
-      delay(14L)
-    }
-    return true
-  }
-
-  suspend fun sendKeyEditDiff(oldText: String, newText: String): Boolean {
-    if (oldText == newText) return true
-    val prefixLen = commonPrefixLength(oldText, newText)
-    val deleteCount = (oldText.length - prefixLen).coerceAtLeast(0)
-    val insertText = newText.substring(prefixLen)
-
-    repeat(deleteCount) {
-      if (!sendKey(RemoteKeyCode.KEYCODE_DEL, RemoteDirection.SHORT)) return false
-      delay(12L)
-    }
-    if (insertText.isNotEmpty()) {
-      if (!sendTextAsKeyEvents(insertText)) return false
-    }
-    return true
-  }
-
-  fun clearImeRequested() {
-    _imeState.update { it.copy(isImeRequested = false) }
-  }
-
-  suspend fun sendVoiceBegin(sessionId: Int): Boolean {
-    val message =
-      RemoteMessage.newBuilder()
-        .setRemoteVoiceBegin(
-          RemoteVoiceBegin.newBuilder()
-            .setSessionId(sessionId)
-            .build()
-        )
-        .build()
-    return sendRemoteMessage(message)
-  }
-
-  suspend fun sendVoicePayload(pcmData: ByteArray): Boolean {
-    if (pcmData.isEmpty()) return true
-    val message =
-      RemoteMessage.newBuilder()
-        .setRemoteVoicePayload(
-          RemoteVoicePayload.newBuilder()
-            .setData(com.google.protobuf.ByteString.copyFrom(pcmData))
-            .build()
-        )
-        .build()
-    return sendRemoteMessage(message)
-  }
-
-  suspend fun sendVoiceEnd(sessionId: Int): Boolean {
-    val message =
-      RemoteMessage.newBuilder()
-        .setRemoteVoiceEnd(
-          RemoteVoiceEnd.newBuilder()
-            .setSessionId(sessionId)
             .build()
         )
         .build()
@@ -819,7 +680,7 @@ class RemoteControlClient(
         }
         if (out == null || sock == null || sock.isClosed || !sock.isConnected) {
           if (_sessionEvent.value is SessionEvent.Connected) {
-            _sessionEvent.value = SessionEvent.ConnectionLost("Remote socket disconnected.")
+            emitSessionEvent(SessionEvent.ConnectionLost("Remote socket disconnected."))
           }
           if (sock != null) {
             cleanupSocketOnly(expectedSocket = sock)
@@ -832,7 +693,7 @@ class RemoteControlClient(
         } catch (ce: kotlinx.coroutines.CancellationException) {
           throw ce
         } catch (e: SSLException) {
-          _sessionEvent.value =
+          emitSessionEvent(
             if (isCertificateOrHandshakeError(e)) {
               SessionEvent.PairingRequired(
                 "Certificate rejected by TV (${e.message ?: "SSLException"}). Starting pairing..."
@@ -840,11 +701,13 @@ class RemoteControlClient(
             } else {
               SessionEvent.ConnectionLost(e.message ?: "TLS session interrupted.")
             }
+          )
           cleanupSocketOnly(expectedSocket = sock)
           false
         } catch (e: Exception) {
-          _sessionEvent.value =
+          emitSessionEvent(
             SessionEvent.ConnectionLost(e.message ?: "Failed to send command to TV.")
+          )
           cleanupSocketOnly(expectedSocket = sock)
           false
         }
@@ -863,10 +726,9 @@ class RemoteControlClient(
 
   fun disconnect() {
     teardownSessionOnly()
-    _imeState.value = TvImeState()
+    _activeTvAppLabel.value = ""
     _volumeState.value = TvVolumeState()
-    _voiceSessionRequest.value = null
-    _sessionEvent.value = SessionEvent.Disconnected
+    emitSessionEvent(SessionEvent.Disconnected)
   }
 
   private fun cleanupSocketOnly(expectedSocket: SSLSocket? = null) {
@@ -875,7 +737,7 @@ class RemoteControlClient(
       return
     }
     activeAppLinkProbe = null
-    _voiceSessionRequest.value = null
+    pingPongSignal.getAndSet(null)?.complete(false)
     _connectionLatencyMs.value = null
     lastPingSentAtNs.set(0L)
     outputStream = null
@@ -895,7 +757,7 @@ class RemoteControlClient(
     private const val MIN_UNANSWERED_PINGS_FOR_STALE = 2
     const val DEFAULT_FEATURE_CODE = 622
     const val FEATURE_CODE_FULL = 639
-    private const val CONNECT_TIMEOUT_MS = 4_500
+    private const val CONNECT_TIMEOUT_MS = 2_800
     private const val HANDSHAKE_TIMEOUT_MS = 6_500
     private val eventSequence = AtomicLong(1L)
 
@@ -951,144 +813,6 @@ class RemoteControlClient(
       if (isTransientTransportFailure) return false
 
       return error is SSLHandshakeException || chainMessages.contains("HANDSHAKE")
-    }
-
-    data class KeyStrokeSpec(
-      val keyCode: RemoteKeyCode,
-      val needsShift: Boolean = false,
-    )
-
-    fun commonPrefixLength(a: String, b: String): Int {
-      val minLen = minOf(a.length, b.length)
-      var i = 0
-      while (i < minLen && a[i] == b[i]) {
-        i++
-      }
-      return i
-    }
-
-    fun containsNonKeystrokeChars(text: String): Boolean =
-      text.any { !it.isISOControl() && charToKeyStrokeSpec(it) == null }
-
-    fun isKeystrokePreferredApp(packageName: String): Boolean {
-      val pkg = packageName.trim().lowercase()
-      if (pkg.isEmpty()) return false
-      return pkg.contains("netflix") ||
-        pkg.contains("amazon") ||
-        pkg.contains("avod") ||
-        pkg.contains("hotstar") ||
-        pkg.contains("disney") ||
-        pkg.contains("jio") ||
-        pkg.contains("sonyliv") ||
-        pkg.contains("zee5") ||
-        pkg.contains("spotify") ||
-        pkg.contains("apple") ||
-        pkg.contains("hulu") ||
-        pkg.contains("hbomax") ||
-        pkg.contains("wbd") ||
-        pkg.contains("peacock") ||
-        pkg.contains("paramount") ||
-        pkg.contains("crunchyroll") ||
-        pkg.contains("mxplayer") ||
-        pkg.contains("plex") ||
-        pkg.contains("kodi") ||
-        pkg.contains("vlc") ||
-        pkg.contains("browser") ||
-        pkg.contains("chrome") ||
-        pkg.contains("webview") ||
-        pkg.contains("tvbro") ||
-        pkg.contains("browsehere") ||
-        pkg.contains("puffin") ||
-        pkg.contains("firefox") ||
-        pkg.contains("opera") ||
-        pkg.contains("silk") ||
-        pkg.contains("downloader")
-    }
-
-    fun charToKeyStrokeSpec(ch: Char): KeyStrokeSpec? {
-      return when (ch) {
-        in 'A'..'Z' -> charToRemoteKeyCode(ch)?.let { KeyStrokeSpec(it, needsShift = true) }
-        ':' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_SEMICOLON, needsShift = true)
-        '?' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_SLASH, needsShift = true)
-        '!' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_1, needsShift = true)
-        '$' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_4, needsShift = true)
-        '%' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_5, needsShift = true)
-        '^' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_6, needsShift = true)
-        '&' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_7, needsShift = true)
-        '(' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_9, needsShift = true)
-        ')' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_0, needsShift = true)
-        '_' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_MINUS, needsShift = true)
-        '"', '“', '”' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_APOSTROPHE, needsShift = true)
-        '’', '‘' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_APOSTROPHE, needsShift = false)
-        '–', '—' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_MINUS, needsShift = false)
-        '<' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_COMMA, needsShift = true)
-        '>' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_PERIOD, needsShift = true)
-        '{' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_LEFT_BRACKET, needsShift = true)
-        '}' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_RIGHT_BRACKET, needsShift = true)
-        '|' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_BACKSLASH, needsShift = true)
-        '~' -> KeyStrokeSpec(RemoteKeyCode.KEYCODE_GRAVE, needsShift = true)
-        else -> charToRemoteKeyCode(ch)?.let { KeyStrokeSpec(it, needsShift = false) }
-      }
-    }
-
-    fun charToRemoteKeyCode(ch: Char): RemoteKeyCode? {
-      return when (ch.lowercaseChar()) {
-        'a' -> RemoteKeyCode.KEYCODE_A
-        'b' -> RemoteKeyCode.KEYCODE_B
-        'c' -> RemoteKeyCode.KEYCODE_C
-        'd' -> RemoteKeyCode.KEYCODE_D
-        'e' -> RemoteKeyCode.KEYCODE_E
-        'f' -> RemoteKeyCode.KEYCODE_F
-        'g' -> RemoteKeyCode.KEYCODE_G
-        'h' -> RemoteKeyCode.KEYCODE_H
-        'i' -> RemoteKeyCode.KEYCODE_I
-        'j' -> RemoteKeyCode.KEYCODE_J
-        'k' -> RemoteKeyCode.KEYCODE_K
-        'l' -> RemoteKeyCode.KEYCODE_L
-        'm' -> RemoteKeyCode.KEYCODE_M
-        'n' -> RemoteKeyCode.KEYCODE_N
-        'o' -> RemoteKeyCode.KEYCODE_O
-        'p' -> RemoteKeyCode.KEYCODE_P
-        'q' -> RemoteKeyCode.KEYCODE_Q
-        'r' -> RemoteKeyCode.KEYCODE_R
-        's' -> RemoteKeyCode.KEYCODE_S
-        't' -> RemoteKeyCode.KEYCODE_T
-        'u' -> RemoteKeyCode.KEYCODE_U
-        'v' -> RemoteKeyCode.KEYCODE_V
-        'w' -> RemoteKeyCode.KEYCODE_W
-        'x' -> RemoteKeyCode.KEYCODE_X
-        'y' -> RemoteKeyCode.KEYCODE_Y
-        'z' -> RemoteKeyCode.KEYCODE_Z
-        '0' -> RemoteKeyCode.KEYCODE_0
-        '1' -> RemoteKeyCode.KEYCODE_1
-        '2' -> RemoteKeyCode.KEYCODE_2
-        '3' -> RemoteKeyCode.KEYCODE_3
-        '4' -> RemoteKeyCode.KEYCODE_4
-        '5' -> RemoteKeyCode.KEYCODE_5
-        '6' -> RemoteKeyCode.KEYCODE_6
-        '7' -> RemoteKeyCode.KEYCODE_7
-        '8' -> RemoteKeyCode.KEYCODE_8
-        '9' -> RemoteKeyCode.KEYCODE_9
-        ' ' -> RemoteKeyCode.KEYCODE_SPACE
-        ',' -> RemoteKeyCode.KEYCODE_COMMA
-        '.' -> RemoteKeyCode.KEYCODE_PERIOD
-        '-' -> RemoteKeyCode.KEYCODE_MINUS
-        '=' -> RemoteKeyCode.KEYCODE_EQUALS
-        '\'' -> RemoteKeyCode.KEYCODE_APOSTROPHE
-        '/' -> RemoteKeyCode.KEYCODE_SLASH
-        '@' -> RemoteKeyCode.KEYCODE_AT
-        ';' -> RemoteKeyCode.KEYCODE_SEMICOLON
-        '[' -> RemoteKeyCode.KEYCODE_LEFT_BRACKET
-        ']' -> RemoteKeyCode.KEYCODE_RIGHT_BRACKET
-        '\\' -> RemoteKeyCode.KEYCODE_BACKSLASH
-        '`' -> RemoteKeyCode.KEYCODE_GRAVE
-        '+' -> RemoteKeyCode.KEYCODE_PLUS
-        '*' -> RemoteKeyCode.KEYCODE_STAR
-        '#' -> RemoteKeyCode.KEYCODE_POUND
-        '\t' -> RemoteKeyCode.KEYCODE_TAB
-        '\n' -> RemoteKeyCode.KEYCODE_ENTER
-        else -> null
-      }
     }
   }
 }

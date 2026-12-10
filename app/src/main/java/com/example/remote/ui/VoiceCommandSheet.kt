@@ -37,7 +37,6 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
@@ -47,7 +46,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -82,7 +80,6 @@ private val quickVoicePrompts =
     QuickVoicePrompt("volume_up", "Volume up"),
     QuickVoicePrompt("pause", "Pause"),
     QuickVoicePrompt("go_home", "Go Home"),
-    QuickVoicePrompt("search_inception", "Search Inception"),
   )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -95,7 +92,6 @@ fun VoiceCommandSheet(
   onStartListening: () -> Unit,
   onStopListening: () -> Unit,
   onRequestMicPermission: () -> Unit,
-  onTriggerTvAssistant: () -> Unit,
   onRunVoiceCommandText: (String) -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -146,11 +142,8 @@ fun VoiceCommandSheet(
               )
               Text(
                 text =
-                  when {
-                    voiceState.isTvStreamingVoice -> "Streaming mic audio directly to TV Assistant"
-                    voiceState.isListening -> "Listening… say a TV action, app, or search"
-                    else -> "Say \"Open Netflix\", \"Volume up\", \"Pause\", or a show name"
-                  },
+                  if (voiceState.isListening) "Listening… say a TV command or app name"
+                  else "Say \"Open Netflix\", \"Volume up\", \"Mute\", or \"Pause\"",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -297,45 +290,11 @@ fun VoiceCommandSheet(
         }
       }
 
-      // Permission or Recognition Availability Notice
-      if (!hasMicPermission) {
-        item(key = "permission_notice") {
-          Surface(
-            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Row(
-              modifier = Modifier.padding(12.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.MicOff,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-              )
-              Text(
-                text = "Microphone access is required for phone voice input. You can still trigger the TV's own Assistant key.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.weight(1f),
-              )
-              Button(
-                onClick = { runCatching { onRequestMicPermission() } },
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                modifier = Modifier.height(48.dp).testTag("voice_grant_permission_button"),
-              ) {
-                Text("Allow Mic", maxLines = 1, softWrap = false)
-              }
-            }
-          }
-        }
-      } else if (!isSpeechRecognizerAvailable) {
+      // Recognition Availability Notice
+      if (hasMicPermission && !isSpeechRecognizerAvailable) {
         item(key = "speech_unavailable_notice") {
           Text(
-            text = "On-device speech service is unavailable. Voice taps automatically open TV Assistant, or type a command below.",
+            text = "On-device speech service is unavailable. Tap a quick chip or type a command below.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -343,66 +302,46 @@ fun VoiceCommandSheet(
         }
       }
 
-      // Primary Voice Action Buttons
+      // Primary Voice Action Button
       item(key = "primary_actions") {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          Button(
-            onClick = {
-              runCatching {
-                when {
-                  !hasMicPermission -> onRequestMicPermission()
-                  voiceState.isListening -> onStopListening()
-                  else -> onStartListening()
-                }
+        Button(
+          onClick = {
+            runCatching {
+              when {
+                !hasMicPermission -> onRequestMicPermission()
+                voiceState.isListening -> onStopListening()
+                else -> onStartListening()
               }
-            },
-            colors =
-              ButtonDefaults.buttonColors(
-                containerColor =
-                  if (voiceState.isListening) MaterialTheme.colorScheme.error
-                  else MaterialTheme.colorScheme.primary,
-                contentColor =
-                  if (voiceState.isListening) MaterialTheme.colorScheme.onError
-                  else MaterialTheme.colorScheme.onPrimary,
-              ),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-            modifier = Modifier.weight(1f).height(48.dp).testTag("voice_mic_toggle_button"),
-          ) {
-            Icon(
-              imageVector = if (voiceState.isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
-              contentDescription = null,
-              modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(5.dp))
-            Text(
-              text =
-                when {
-                  !hasMicPermission -> "Grant Mic"
-                  voiceState.isListening -> "Stop"
-                  else -> "Tap to Speak"
-                },
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-
-          OutlinedButton(
-            onClick = { runCatching { onTriggerTvAssistant() } },
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-            modifier = Modifier.weight(1f).height(48.dp).testTag("voice_tv_assistant_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Tv,
-              contentDescription = null,
-              modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(5.dp))
-            Text("TV Assistant", maxLines = 1, overflow = TextOverflow.Ellipsis)
-          }
+            }
+          },
+          colors =
+            ButtonDefaults.buttonColors(
+              containerColor =
+                if (voiceState.isListening) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.primary,
+              contentColor =
+                if (voiceState.isListening) MaterialTheme.colorScheme.onError
+                else MaterialTheme.colorScheme.onPrimary,
+            ),
+          contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+          modifier = Modifier.fillMaxWidth().height(48.dp).testTag("voice_mic_toggle_button"),
+        ) {
+          Icon(
+            imageVector = if (voiceState.isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(Modifier.width(6.dp))
+          Text(
+            text =
+              when {
+                !hasMicPermission -> "Grant Mic Permission"
+                voiceState.isListening -> "Stop Listening"
+                else -> "Tap to Speak"
+              },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
       }
 

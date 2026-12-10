@@ -9,8 +9,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
-import com.example.remote.update.AppReleaseInfo
-import com.example.remote.update.AppUpdateManager
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,9 +26,11 @@ class MainActivityLaunchTest {
   fun launchMainActivityAndNavigateAllPrimaryScreensWithoutCrash() {
     composeTestRule.waitForIdle()
 
-    // Hub screen renders cleanly
+    // Hub screen renders cleanly with single Open Remote button and profile actions
     composeTestRule.onNodeWithTag("open_remote_surface_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("hub_settings_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("hero_open_remote_button").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("edit_active_profile_button").assertIsDisplayed()
 
     // Scroll to Manual IP button in hub LazyColumn, open dialog, and dismiss cleanly
     composeTestRule.onNodeWithTag("hub_list")
@@ -49,10 +49,12 @@ class MainActivityLaunchTest {
     composeTestRule.onNodeWithTag("settings_list")
       .performScrollToNode(hasTestTag("settings_hardware_volume_switch"))
     composeTestRule.onNodeWithTag("settings_hardware_volume_switch").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("settings_list")
-      .performScrollToNode(hasTestTag("settings_check_updates_button"))
-    composeTestRule.onNodeWithTag("settings_autoupdate_switch").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("settings_check_updates_button").performClick()
+    composeTestRule.onNodeWithTag("settings_customize_ui_button").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("settings_theme_mode_dark").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("settings_add_profile_button").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("settings_autoupdate_switch").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("settings_release_repo_input").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("settings_check_updates_button").assertDoesNotExist()
     composeTestRule.waitForIdle()
 
     // Close Settings Modal Sheet cleanly
@@ -76,6 +78,7 @@ class MainActivityLaunchTest {
     composeTestRule.onNodeWithTag("btn_open_ott_apps").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("ott_apps_sheet").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("ott_apps_customize_button").assertDoesNotExist()
     composeTestRule.onNodeWithTag("shortcut_youtube").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithTag("shortcut_jiotv").performScrollTo().assertIsDisplayed()
 
@@ -115,12 +118,14 @@ class MainActivityLaunchTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("dpad_center").assertIsDisplayed()
 
-    // Verify Microphone Voice Command & TV Assistant inside sculpted rocker console
+    // Verify Microphone Voice Command inside sculpted rocker console (no TV Assistant button)
     composeTestRule.onNodeWithTag("btn_voice_mic").performScrollTo().assertIsDisplayed()
-    composeTestRule.onNodeWithTag("btn_tv_voice_assist").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("btn_tv_voice_assist").assertDoesNotExist()
     composeTestRule.onNodeWithTag("btn_voice_mic").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("voice_command_sheet").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("voice_tv_assistant_button").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("voice_grant_permission_button").assertDoesNotExist()
     composeTestRule.onNodeWithTag("voice_command_sheet")
       .performScrollToNode(hasTestTag("voice_quick_prompts_row"))
     composeTestRule.onNodeWithTag("voice_chip_volume_up").performScrollTo().performClick()
@@ -130,9 +135,11 @@ class MainActivityLaunchTest {
     composeTestRule.onNodeWithTag("voice_executed_label").assertIsDisplayed()
     composeTestRule.onNodeWithTag("voice_command_sheet")
       .performScrollToNode(hasTestTag("voice_manual_command_input"))
-    composeTestRule.onNodeWithTag("voice_manual_command_input").performTextInput("Please search for Inception")
+    composeTestRule.onNodeWithTag("voice_manual_command_input").performTextInput("Volume down")
     composeTestRule.onNodeWithTag("voice_manual_send_button").performClick()
     composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("voice_executed_label").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("voice_error_text").assertDoesNotExist()
     composeTestRule.onNodeWithTag("voice_command_sheet")
       .performScrollToNode(hasTestTag("voice_sheet_close_button"))
     composeTestRule.onNodeWithTag("voice_sheet_close_button").performClick()
@@ -141,6 +148,10 @@ class MainActivityLaunchTest {
     // Open Customize UI sheet from Remote top bar, test Light/Dark theme, Minimalist preset & reset
     composeTestRule.onNodeWithTag("remote_customize_ui_button").performClick()
     composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("pref_add_ott_button").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("pref_ott_cols_2").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("pref_ott_cols_3").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("pref_ott_cols_4").assertDoesNotExist()
     composeTestRule.onNodeWithTag("customize_ui_list")
       .performScrollToNode(hasTestTag("pref_theme_mode_light"))
     composeTestRule.onNodeWithTag("pref_theme_mode_light").performClick()
@@ -155,7 +166,7 @@ class MainActivityLaunchTest {
     composeTestRule.onNodeWithTag("customize_ui_close_button").performClick()
     composeTestRule.waitForIdle()
 
-    // Minimalist hides OTT shortcuts & search bar while keeping D-Pad
+    // Minimalist hides OTT shortcuts while keeping D-Pad
     composeTestRule.onNodeWithTag("dpad_center").assertIsDisplayed()
     composeTestRule.onNodeWithTag("shortcut_youtube").assertDoesNotExist()
 
@@ -176,21 +187,5 @@ class MainActivityLaunchTest {
     composeTestRule.onNodeWithTag("customize_ui_close_button").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("shortcut_spotify").assertDoesNotExist()
-
-    // Verify notification builder runs cleanly with monochrome smallIcon
-    composeTestRule.activityRule.scenario.onActivity { activity ->
-      AppUpdateManager.showUpdateNotification(
-        activity,
-        AppReleaseInfo(
-          versionCode = 99,
-          versionName = "9.9.9",
-          tag = "v9.9.9",
-          title = "Test Release",
-          notes = "Release notes",
-          apkUrl = "https://example.com/test.apk",
-          releaseUrl = "https://example.com/release",
-        ),
-      )
-    }
   }
 }

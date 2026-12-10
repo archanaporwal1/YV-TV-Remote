@@ -151,7 +151,7 @@ class PairingClient(
       var socket: SSLSocket? = null
       try {
         certificateManager.ensureUniqueIdentityForPairing()
-        val tls = certificateManager.createTlsSessionContext()
+        val tls = certificateManager.createTlsSessionContext(tvHost = host, enableSessionReuse = false)
         plainSocket =
           WifiNetworkBinder.createPlainSocket(appContext, host).apply {
             keepAlive = true

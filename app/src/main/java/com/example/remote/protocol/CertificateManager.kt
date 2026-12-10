@@ -49,6 +49,7 @@ class CertificateManager(
   private var cachedKeyStore: KeyStore? = null
   private var cachedDeviceTag: String? = null
   private val cachedHostKeyStores = ConcurrentHashMap<String, KeyStore>()
+  private val cachedTlsContexts = ConcurrentHashMap<String, TlsContextResult>()
 
   @Synchronized
   fun ensureClientIdentity(): KeyStore = ensureClientIdentityInternal(forceRegenerate = false)
@@ -68,6 +69,7 @@ class CertificateManager(
     return if (hasUniqueSuffix) {
       existing
     } else {
+      cachedTlsContexts.clear()
       ensureClientIdentityInternal(forceRegenerate = true)
     }
   }
@@ -130,6 +132,7 @@ class CertificateManager(
     sslCredentialsStore.savePairedCredentialBlocking(credential)
     if (normalizedIp.isNotEmpty()) {
       cachedHostKeyStores[normalizedIp] = keyStore
+      invalidateTlsCacheForHost(normalizedIp)
     }
     return credential
   }
@@ -139,7 +142,13 @@ class CertificateManager(
     val normalizedIp = SslCredentialsDataStore.normalizeHost(ipAddress)
     if (normalizedIp.isNotEmpty()) {
       cachedHostKeyStores.remove(normalizedIp)
+      invalidateTlsCacheForHost(normalizedIp)
     }
+  }
+
+  private fun invalidateTlsCacheForHost(normalizedHost: String) {
+    val prefix = "$normalizedHost:"
+    cachedTlsContexts.keys.removeIf { it.startsWith(prefix) }
   }
 
   @Synchronized
@@ -297,7 +306,10 @@ class CertificateManager(
     return cert.publicKey as RSAPublicKey
   }
 
-  fun createTlsSessionContext(tvHost: String? = null): TlsContextResult {
+  fun createTlsSessionContext(
+    tvHost: String? = null,
+    enableSessionReuse: Boolean = true,
+  ): TlsContextResult {
     val normalizedHost = tvHost?.let { SslCredentialsDataStore.normalizeHost(it) }.orEmpty()
     val keyStore =
       if (normalizedHost.isNotEmpty()) {
@@ -305,6 +317,13 @@ class CertificateManager(
       } else {
         ensureClientIdentity()
       }
+    val cert = keyStore.getCertificate(KEY_ALIAS) as X509Certificate
+    val certFingerprint = runCatching { computeCertFingerprintSha256(cert) }.getOrDefault("")
+    val cacheKey = "${normalizedHost.ifEmpty { "__default__" }}:$certFingerprint"
+    if (enableSessionReuse) {
+      cachedTlsContexts[cacheKey]?.let { return it }
+    }
+
     val keyManagerFactory =
       KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
         init(keyStore, KEYSTORE_PASSWORD)
@@ -330,15 +349,23 @@ class CertificateManager(
     val sslContext =
       SSLContext.getInstance("TLS").apply {
         init(keyManagers, arrayOf<TrustManager>(trustManager), SecureRandom())
+        runCatching {
+          clientSessionContext?.sessionCacheSize = 16
+          clientSessionContext?.sessionTimeout = 86_400
+        }
       }
 
-    val cert = keyStore.getCertificate(KEY_ALIAS) as X509Certificate
-    return TlsContextResult(
-      sslContext = sslContext,
-      keyManagers = keyManagers,
-      trustManager = trustManager,
-      clientPublicKey = cert.publicKey as RSAPublicKey,
-    )
+    val result =
+      TlsContextResult(
+        sslContext = sslContext,
+        keyManagers = keyManagers,
+        trustManager = trustManager,
+        clientPublicKey = cert.publicKey as RSAPublicKey,
+      )
+    if (enableSessionReuse) {
+      cachedTlsContexts.putIfAbsent(cacheKey, result)?.let { return it }
+    }
+    return result
   }
 
   /**

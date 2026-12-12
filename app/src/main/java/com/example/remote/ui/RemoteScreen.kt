@@ -107,6 +107,8 @@ import com.example.remote.discovery.DiscoveredTv
 import com.example.remote.feedback.FeedbackCue
 import com.example.remote.voice.AndroidSpeechRecognizerController
 import com.example.ui.theme.AmberStatus
+import com.example.ui.theme.AppThemeMode
+import com.example.ui.theme.isThemeDark
 
 @Composable
 fun YvTvRemoteApp(viewModel: RemoteViewModel) {
@@ -296,8 +298,14 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
   var profileToRename by remember { mutableStateOf<UserProfile?>(null) }
   var showAddOttDialog by remember { mutableStateOf(false) }
   var customOttToEdit by remember { mutableStateOf<TvAppShortcut?>(null) }
+  var activeLegalTopic by remember { mutableStateOf<LegalHelpTopic?>(null) }
 
-  if (!uiState.showConnectionHub) {
+  val isDarkTheme = isThemeDark(uiState.uiPreferences.themeMode)
+  val toggleDarkLight: () -> Unit = {
+    viewModel.setThemeMode(if (isDarkTheme) AppThemeMode.LIGHT else AppThemeMode.DARK)
+  }
+
+  if (!uiState.showWelcomeScreen && !uiState.showConnectionHub) {
     BackHandler {
       viewModel.openConnectionHub()
     }
@@ -310,59 +318,82 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
   ) { innerPadding ->
     Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
       AnimatedContent(
-        targetState = uiState.showConnectionHub,
+        targetState = uiState.showWelcomeScreen,
         transitionSpec = {
-          val animSpec = tween<androidx.compose.ui.unit.IntOffset>(220, easing = FastOutSlowInEasing)
-          val fadeSpec = tween<Float>(200, easing = FastOutSlowInEasing)
-          if (targetState) {
-            (slideInHorizontally(animSpec) { -it / 4 } + fadeIn(fadeSpec)) togetherWith
-              (slideOutHorizontally(animSpec) { it / 4 } + fadeOut(fadeSpec))
-          } else {
-            (slideInHorizontally(animSpec) { it / 4 } + fadeIn(fadeSpec)) togetherWith
-              (slideOutHorizontally(animSpec) { -it / 4 } + fadeOut(fadeSpec))
-          }
+          val fadeSpec = tween<Float>(240, easing = FastOutSlowInEasing)
+          fadeIn(fadeSpec) togetherWith fadeOut(fadeSpec)
         },
-        label = "screen_switch",
-      ) { showHub ->
-        if (showHub) {
-          ConnectionHubView(
-            uiState = uiState,
-            hasWifiScanPermission = hasWifiPermission,
-            onRequestScanPermission = {
-              runCatching { permissionLauncher.launch(requiredPermissions) }
-            },
-            onStartScan = { viewModel.startDiscoveryScan() },
-            onStopScan = { viewModel.stopDiscoveryScan() },
-            onOpenManualIp = { showManualIpDialog = true },
-            onOpenSettings = { viewModel.openSettingsSheet(true) },
-            onOpenRemote = { viewModel.openRemoteScreen() },
-            onSelectProfile = { viewModel.selectProfile(it) },
-            onCreateProfileClick = { showCreateProfileDialog = true },
-            onRenameProfileClick = { profileToRename = it },
-            onDeleteProfile = { viewModel.deleteProfile(it.id) },
-            onConnectSavedTv = { viewModel.connectToSavedTv(it) },
-            onEditSavedTv = { savedTvToEdit = it },
-            onDeleteSavedTv = { savedTvToDelete = it },
-            onConnectDiscoveredTv = { viewModel.connectToDiscoveredTv(it) },
-            onSaveDiscoveredTv = { discoveredToSave = it },
-            onRepairConnection = { viewModel.repairCurrentTarget() },
+        label = "welcome_gate",
+      ) { showWelcome ->
+        if (showWelcome) {
+          WelcomeLandingScreen(
+            connectionStatus = uiState.connectionStatus,
+            isDarkTheme = isDarkTheme,
+            pauseAutoAdvance = activeLegalTopic != null,
+            onToggleDarkLight = toggleDarkLight,
+            onContinue = { viewModel.dismissWelcomeScreen() },
+            onOpenLegalTopic = { activeLegalTopic = it },
           )
         } else {
-          RemoteControlScreen(
-            uiState = uiState,
-            onOpenConnectionHub = { viewModel.openConnectionHub() },
-            onOpenCustomizeUi = { viewModel.openCustomizeUiSheet(true) },
-            onOpenSettings = { viewModel.openSettingsSheet(true) },
-            onOpenOttApps = { viewModel.openOttAppsSheet(true) },
-            onOpenVoiceInput = triggerVoiceInputFlow,
-            onSwitchInputMode = { viewModel.setInputMode(it) },
-            onSendKey = { keyCode, cue -> viewModel.sendKey(keyCode, cue) },
-            onKeyHoldStart = { keyCode, cue -> viewModel.onKeyHoldStart(keyCode, cue) },
-            onKeyHoldEnd = { keyCode -> viewModel.onKeyHoldEnd(keyCode) },
-            onLaunchShortcut = { viewModel.launchShortcut(it) },
-            onRetryConnection = { viewModel.retryCurrentTarget() },
-            onRepairConnection = { viewModel.repairCurrentTarget() },
-          )
+          AnimatedContent(
+            targetState = uiState.showConnectionHub,
+            transitionSpec = {
+              val animSpec = tween<androidx.compose.ui.unit.IntOffset>(220, easing = FastOutSlowInEasing)
+              val fadeSpec = tween<Float>(200, easing = FastOutSlowInEasing)
+              if (targetState) {
+                (slideInHorizontally(animSpec) { -it / 4 } + fadeIn(fadeSpec)) togetherWith
+                  (slideOutHorizontally(animSpec) { it / 4 } + fadeOut(fadeSpec))
+              } else {
+                (slideInHorizontally(animSpec) { it / 4 } + fadeIn(fadeSpec)) togetherWith
+                  (slideOutHorizontally(animSpec) { -it / 4 } + fadeOut(fadeSpec))
+              }
+            },
+            label = "screen_switch",
+          ) { showHub ->
+            if (showHub) {
+              ConnectionHubView(
+                uiState = uiState,
+                hasWifiScanPermission = hasWifiPermission,
+                onRequestScanPermission = {
+                  runCatching { permissionLauncher.launch(requiredPermissions) }
+                },
+                onStartScan = { viewModel.startDiscoveryScan() },
+                onStopScan = { viewModel.stopDiscoveryScan() },
+                onOpenManualIp = { showManualIpDialog = true },
+                onOpenSettings = { viewModel.openSettingsSheet(true) },
+                onOpenRemote = { viewModel.openRemoteScreen() },
+                onSelectProfile = { viewModel.selectProfile(it) },
+                onCreateProfileClick = { showCreateProfileDialog = true },
+                onRenameProfileClick = { profileToRename = it },
+                onDeleteProfile = { viewModel.deleteProfile(it.id) },
+                onConnectSavedTv = { viewModel.connectToSavedTv(it) },
+                onEditSavedTv = { savedTvToEdit = it },
+                onDeleteSavedTv = { savedTvToDelete = it },
+                onConnectDiscoveredTv = { viewModel.connectToDiscoveredTv(it) },
+                onSaveDiscoveredTv = { discoveredToSave = it },
+                onRepairConnection = { viewModel.repairCurrentTarget() },
+                isDarkTheme = isDarkTheme,
+                onToggleDarkLight = toggleDarkLight,
+                onOpenLegalTopic = { activeLegalTopic = it },
+              )
+            } else {
+              RemoteControlScreen(
+                uiState = uiState,
+                onOpenConnectionHub = { viewModel.openConnectionHub() },
+                onOpenCustomizeUi = { viewModel.openCustomizeUiSheet(true) },
+                onOpenSettings = { viewModel.openSettingsSheet(true) },
+                onOpenOttApps = { viewModel.openOttAppsSheet(true) },
+                onOpenVoiceInput = triggerVoiceInputFlow,
+                onSwitchInputMode = { viewModel.setInputMode(it) },
+                onSendKey = { keyCode, cue -> viewModel.sendKey(keyCode, cue) },
+                onKeyHoldStart = { keyCode, cue -> viewModel.onKeyHoldStart(keyCode, cue) },
+                onKeyHoldEnd = { keyCode -> viewModel.onKeyHoldEnd(keyCode) },
+                onLaunchShortcut = { viewModel.launchShortcut(it) },
+                onRetryConnection = { viewModel.retryCurrentTarget() },
+                onRepairConnection = { viewModel.repairCurrentTarget() },
+              )
+            }
+          }
         }
       }
     }
@@ -468,6 +499,7 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
       onToggleHardwareVolumeKeys = { viewModel.updateHardwareVolumeKeysEnabled(it) },
       onTestFeedback = { viewModel.previewFeedback() },
       onToggleAutoReconnect = { viewModel.updateAutoReconnect(it) },
+      onOpenLegalTopic = { activeLegalTopic = it },
     )
   }
 
@@ -580,6 +612,14 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
         speechController.stopListening()
         viewModel.onVoiceFinalResult(phrase)
       },
+    )
+  }
+
+  activeLegalTopic?.let { topic ->
+    LegalHelpModalSheet(
+      initialTopic = topic,
+      onDismiss = { activeLegalTopic = null },
+      onNotifyBanner = { viewModel.showBannerMessage(it) },
     )
   }
 }

@@ -130,6 +130,7 @@ data class RemoteUiState(
   val settings: AppSettings = AppSettings(),
   val uiPreferences: RemoteUiPreferences = RemoteUiPreferences(),
   val inputMode: RemoteInputMode = RemoteInputMode.DPAD,
+  val showWelcomeScreen: Boolean = true,
   val showConnectionHub: Boolean = true,
   val showSettingsSheet: Boolean = false,
   val showCustomizeUiSheet: Boolean = false,
@@ -1626,12 +1627,16 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
+  fun dismissWelcomeScreen() {
+    _uiState.update { it.copy(showWelcomeScreen = false) }
+  }
+
   fun openConnectionHub() {
-    _uiState.update { it.copy(showConnectionHub = true) }
+    _uiState.update { it.copy(showWelcomeScreen = false, showConnectionHub = true) }
   }
 
   fun openRemoteScreen() {
-    _uiState.update { it.copy(showConnectionHub = false) }
+    _uiState.update { it.copy(showWelcomeScreen = false, showConnectionHub = false) }
   }
 
   fun openSettingsSheet(show: Boolean) {
@@ -1646,7 +1651,14 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   fun handleHardwareVolumeKey(isVolumeUp: Boolean): Boolean {
     val state = _uiState.value
     if (!state.settings.hardwareVolumeKeysEnabled) return false
-    if (state.showConnectionHub || state.showSettingsSheet || state.showCustomizeUiSheet) {
+    if (
+      state.showWelcomeScreen ||
+      state.showConnectionHub ||
+      state.showSettingsSheet ||
+      state.showCustomizeUiSheet ||
+      state.showOttAppsSheet ||
+      state.voiceState.showVoiceSheet
+    ) {
       return false
     }
     val hasTarget =
@@ -1712,7 +1724,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       return
     }
 
-    _uiState.update { it.copy(showConnectionHub = false) }
+    _uiState.update { it.copy(showWelcomeScreen = false, showConnectionHub = false) }
     launchUrlOnTv(extractedUrl)
   }
 
@@ -2118,6 +2130,10 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     } else {
       false
     }
+  }
+
+  fun showBannerMessage(message: String) {
+    _uiState.update { it.copy(statusBannerMessage = message) }
   }
 
   fun clearBannerMessage() {

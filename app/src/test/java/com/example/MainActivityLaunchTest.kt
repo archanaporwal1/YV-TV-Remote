@@ -26,13 +26,36 @@ class MainActivityLaunchTest {
   fun launchMainActivityAndNavigateAllPrimaryScreensWithoutCrash() {
     composeTestRule.waitForIdle()
 
-    // Hub screen renders cleanly with single Open Remote button and profile actions
+    // Welcome landing screen renders cleanly with brand logo, theme toggle, legal links, and continue CTA
+    composeTestRule.onNodeWithTag("welcome_screen").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("welcome_logo_image").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("welcome_theme_toggle_button").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("welcome_privacy_link").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("legal_help_sheet").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("legal_help_content_list")
+      .performScrollToNode(hasTestTag("support_email_text"))
+    composeTestRule.onNodeWithText("yourview.in@gmail.com").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("legal_tab_terms").performClick()
+    composeTestRule.onNodeWithTag("legal_tab_help").performClick()
+    composeTestRule.onNodeWithTag("legal_help_close_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("welcome_continue_button").performClick()
+    composeTestRule.waitForIdle()
+
+    // Hub screen renders cleanly with theme toggle, single Open Remote button, and profile actions
+    composeTestRule.onNodeWithTag("hub_theme_toggle_button").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("open_remote_surface_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("hub_settings_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("hero_open_remote_button").assertDoesNotExist()
     composeTestRule.onNodeWithTag("edit_active_profile_button").assertIsDisplayed()
 
-    // Scroll to Manual IP button in hub LazyColumn, open dialog, and dismiss cleanly
+    // Scroll to Hub footer legal links and Manual IP button, open dialog, and dismiss cleanly
+    composeTestRule.onNodeWithTag("hub_list")
+      .performScrollToNode(hasTestTag("hub_privacy_link"))
+    composeTestRule.onNodeWithTag("hub_privacy_link").assertIsDisplayed()
     composeTestRule.onNodeWithTag("hub_list")
       .performScrollToNode(hasTestTag("manual_ip_button"))
     composeTestRule.onNodeWithTag("manual_ip_button").performClick()
@@ -41,7 +64,7 @@ class MainActivityLaunchTest {
     composeTestRule.onNodeWithTag("manual_cancel_button").performClick()
     composeTestRule.waitForIdle()
 
-    // Scroll back to header and open Settings Modal Sheet, scroll to App Updates card, and exercise controls
+    // Scroll back to header and open Settings Modal Sheet, verify Legal/Help section and no duplicated Customize controls
     composeTestRule.onNodeWithTag("hub_list")
       .performScrollToNode(hasTestTag("hub_settings_button"))
     composeTestRule.onNodeWithTag("hub_settings_button").performClick()
@@ -55,6 +78,13 @@ class MainActivityLaunchTest {
     composeTestRule.onNodeWithTag("settings_autoupdate_switch").assertDoesNotExist()
     composeTestRule.onNodeWithTag("settings_release_repo_input").assertDoesNotExist()
     composeTestRule.onNodeWithTag("settings_check_updates_button").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("settings_list")
+      .performScrollToNode(hasTestTag("settings_help_button"))
+    composeTestRule.onNodeWithTag("settings_help_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("settings_privacy_button").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("legal_help_sheet").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("legal_help_close_button").performClick()
     composeTestRule.waitForIdle()
 
     // Close Settings Modal Sheet cleanly

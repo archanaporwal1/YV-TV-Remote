@@ -599,7 +599,7 @@ class RemoteControlClient(
         .setUnknown1(1)
         .setUnknown2("1")
         .setPackageName("in.yourview.yvtvremote")
-        .setAppVersion("1.0")
+        .setAppVersion(com.example.BuildConfig.VERSION_NAME)
         .build()
 
     val configureReply =

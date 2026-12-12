@@ -41,16 +41,22 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SettingsRemote
@@ -94,6 +100,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -127,6 +134,9 @@ fun ConnectionHubView(
   onConnectDiscoveredTv: (DiscoveredTv) -> Unit,
   onSaveDiscoveredTv: (DiscoveredTv) -> Unit,
   onRepairConnection: (ConnectionStatus.Error) -> Unit = {},
+  isDarkTheme: Boolean = true,
+  onToggleDarkLight: () -> Unit = {},
+  onOpenLegalTopic: (LegalHelpTopic) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val activeProfileTvs =
@@ -150,48 +160,66 @@ fun ConnectionHubView(
     ) {
       // Header Bar
       item {
+        val compactHeader = maxWidth < 380.dp
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          horizontalArrangement = Arrangement.spacedBy(if (compactHeader) 6.dp else 10.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compactHeader) 10.dp else 12.dp),
           ) {
             Surface(
               color = MaterialTheme.colorScheme.surface,
               shape = RoundedCornerShape(14.dp),
               border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-              modifier = Modifier.size(46.dp),
+              modifier = Modifier.size(if (compactHeader) 42.dp else 46.dp),
             ) {
-              Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(6.dp)) {
-                Image(
-                  painter = painterResource(id = R.drawable.ic_yv_brand_logo),
-                  contentDescription = "YV-TV Remote Logo",
-                  modifier = Modifier.fillMaxSize(),
-                )
-              }
+              Image(
+                painter = painterResource(id = R.drawable.yv_remote_logo),
+                contentDescription = "YV-TV Remote Logo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(13.dp)),
+              )
             }
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
               Text(
                 text = "YV-TV Remote",
-                style = MaterialTheme.typography.headlineMedium,
+                style =
+                  if (compactHeader) MaterialTheme.typography.titleLarge
+                  else MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
               Text(
-                text = "by YourView • yourview.in",
-                style = MaterialTheme.typography.bodyMedium,
+                text = "by YourView • $BRAND_WEBSITE_HOST",
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
             }
           }
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(horizontalArrangement = Arrangement.spacedBy(if (compactHeader) 4.dp else 8.dp)) {
+            Surface(
+              color = MaterialTheme.colorScheme.surface,
+              shape = CircleShape,
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+              IconButton(
+                onClick = onToggleDarkLight,
+                modifier = Modifier.size(48.dp).testTag("hub_theme_toggle_button"),
+              ) {
+                Icon(
+                  imageVector = if (isDarkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                  contentDescription = if (isDarkTheme) "Switch to Light Mode" else "Switch to Dark Mode",
+                  tint = MaterialTheme.colorScheme.primary,
+                )
+              }
+            }
             Surface(
               color = MaterialTheme.colorScheme.surface,
               shape = CircleShape,
@@ -619,6 +647,46 @@ fun ConnectionHubView(
             onConnect = { onConnectDiscoveredTv(tv) },
             onSave = { onSaveDiscoveredTv(tv) },
             modifier = Modifier.animateItem(),
+          )
+        }
+      }
+
+      item {
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            TextButton(
+              onClick = { onOpenLegalTopic(LegalHelpTopic.HELP) },
+              modifier = Modifier.height(48.dp).testTag("hub_help_link"),
+            ) {
+              Text("Help", maxLines = 1, softWrap = false)
+            }
+            Text("•", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(
+              onClick = { onOpenLegalTopic(LegalHelpTopic.PRIVACY_POLICY) },
+              modifier = Modifier.height(48.dp).testTag("hub_privacy_link"),
+            ) {
+              Text("Privacy Policy", maxLines = 1, softWrap = false)
+            }
+            Text("•", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(
+              onClick = { onOpenLegalTopic(LegalHelpTopic.TERMS_OF_USE) },
+              modifier = Modifier.height(48.dp).testTag("hub_terms_link"),
+            ) {
+              Text("Terms", maxLines = 1, softWrap = false)
+            }
+          }
+          Text(
+            text = "Support: $SUPPORT_EMAIL_ADDRESS",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
       }
@@ -1383,6 +1451,7 @@ fun SettingsModalSheet(
   onToggleHardwareVolumeKeys: (Boolean) -> Unit = {},
   onTestFeedback: () -> Unit,
   onToggleAutoReconnect: (Boolean) -> Unit,
+  onOpenLegalTopic: (LegalHelpTopic) -> Unit = {},
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   ModalBottomSheet(
@@ -1632,6 +1701,96 @@ fun SettingsModalSheet(
         }
       }
 
+      // Help, Privacy & Legal Section
+      item {
+        Surface(
+          color = MaterialTheme.colorScheme.surfaceVariant,
+          shape = RoundedCornerShape(18.dp),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Text(
+              text = "HELP, PRIVACY & SUPPORT",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+              text = "Local-only Wi-Fi TV control with zero ads or tracking. Need help or want to report a bug?",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              OutlinedButton(
+                onClick = { onOpenLegalTopic(LegalHelpTopic.HELP) },
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).height(48.dp).testTag("settings_help_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                  contentDescription = null,
+                  modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("Help", maxLines = 1, softWrap = false)
+              }
+              OutlinedButton(
+                onClick = { onOpenLegalTopic(LegalHelpTopic.PRIVACY_POLICY) },
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).height(48.dp).testTag("settings_privacy_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.PrivacyTip,
+                  contentDescription = null,
+                  modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("Privacy", maxLines = 1, softWrap = false)
+              }
+              OutlinedButton(
+                onClick = { onOpenLegalTopic(LegalHelpTopic.TERMS_OF_USE) },
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).height(48.dp).testTag("settings_terms_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Description,
+                  contentDescription = null,
+                  modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("Terms", maxLines = 1, softWrap = false)
+              }
+            }
+            FilledTonalButton(
+              onClick = { onOpenLegalTopic(LegalHelpTopic.HELP) },
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+              modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_support_email_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Email,
+                contentDescription = null,
+                modifier = Modifier.size(17.dp),
+              )
+              Spacer(Modifier.width(8.dp))
+              Text(
+                text = "Support: $SUPPORT_EMAIL_ADDRESS",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
+      }
+
       // Brand Footer (Exclusive YourView / yourview.in attribution)
       item {
         Column(
@@ -1645,7 +1804,7 @@ fun SettingsModalSheet(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           Text(
-            text = "yourview.in",
+            text = BRAND_WEBSITE_HOST,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.primary,
           )

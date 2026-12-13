@@ -83,6 +83,7 @@ object TvAppShortcuts {
           listOf(
             "com.amazon.amazonvideo.livingroom",
             "com.amazon.avod.thirdpartyclient",
+            "com.amazon.firebat",
           ),
         nativeSchemes = listOf("primevideo://", "aiv://"),
       ),
@@ -96,6 +97,7 @@ object TvAppShortcuts {
           listOf(
             "com.jio.media.stb.ondemand",
             "com.jio.media.ondemand",
+            "com.jio.media.jiocinema",
           ),
         nativeSchemes = listOf("jiocinema://home", "jiocinema://"),
       ),
@@ -108,9 +110,10 @@ object TvAppShortcuts {
         packageNames =
           listOf(
             "in.startv.hotstar",
-            "in.startv.hotstartvonly",
+            "in.startv.hotstaronly",
             "in.startv.hotstar.dplus.tv",
             "com.hotstar.disney",
+            "in.startv.hotstartvonly",
           ),
         nativeSchemes = listOf("hotstar://home", "hotstar://"),
       ),
@@ -120,7 +123,7 @@ object TvAppShortcuts {
         badge = "SL",
         appLink = "https://www.sonyliv.com",
         accentColor = Color(0xFFF5A623),
-        packageNames = listOf("com.sonyliv"),
+        packageNames = listOf("com.sonyliv", "com.sonyliv.tv"),
         nativeSchemes = listOf("sonyliv://home", "sonyliv://"),
       ),
       TvAppShortcut(
@@ -129,7 +132,7 @@ object TvAppShortcuts {
         badge = "Z5",
         appLink = "https://www.zee5.com",
         accentColor = Color(0xFFA259FF),
-        packageNames = listOf("com.graymatrix.did"),
+        packageNames = listOf("com.graymatrix.did", "com.zee5.aosp", "com.zee5.tv"),
         nativeSchemes = listOf("zee5://home", "zee5://"),
       ),
       TvAppShortcut(
@@ -138,7 +141,7 @@ object TvAppShortcuts {
         badge = "SN",
         appLink = "https://www.sunnxt.com",
         accentColor = Color(0xFFFF5700),
-        packageNames = listOf("com.suntv.sunnxt"),
+        packageNames = listOf("com.suntv.sunnxt", "com.suntv.sunnxt.tv"),
         nativeSchemes = listOf("sunnxt://home", "sunnxt://"),
       ),
       TvAppShortcut(
@@ -149,8 +152,9 @@ object TvAppShortcuts {
         accentColor = Color(0xFFE60023),
         packageNames =
           listOf(
-            "com.jio.media.jiotvplus",
             "com.jio.jioplay.tv",
+            "com.jio.media.jiotvplus",
+            "com.jio.jioplay.tv.app",
           ),
         nativeSchemes = listOf("jiotv://"),
       ),
@@ -215,6 +219,8 @@ object TvAppShortcuts {
           listOf(
             "com.mxtech.videoplayer.television",
             "com.mxtech.videoplayer.ad",
+            "com.amazon.mxplayer.tv",
+            "com.mxtech.videoplayer.pro",
           ),
         nativeSchemes = listOf("mxplayer://"),
       ),
@@ -396,6 +402,7 @@ object TvAppShortcuts {
           listOf(
             "com.apple.atve.androidtv.appletv",
             "com.apple.atve.sony.appletv",
+            "com.apple.atve.amazon.appletv",
           ),
         nativeSchemes = listOf("appletv://"),
       ),
@@ -433,7 +440,7 @@ object TvAppShortcuts {
         accentColor = Color(0xFFE5A00D),
         isCustom = true,
         iconStyle = CustomOttIconStyle.PLAY,
-        packageNames = listOf("com.plexapp.android"),
+        packageNames = listOf("com.plexapp.android", "com.plexapp.tv"),
         nativeSchemes = listOf("plex://"),
       ),
       TvAppShortcut(
@@ -444,7 +451,7 @@ object TvAppShortcuts {
         accentColor = Color(0xFFF47521),
         isCustom = true,
         iconStyle = CustomOttIconStyle.PLAY,
-        packageNames = listOf("com.crunchyroll.crunchyroid"),
+        packageNames = listOf("com.crunchyroll.crunchyroid", "com.ellation.crunchyroll"),
         nativeSchemes = listOf("crunchyroll://"),
       ),
       TvAppShortcut(
@@ -507,30 +514,42 @@ object TvAppShortcuts {
       put("kodi.tv", listOf("org.xbmc.kodi") to listOf("kodi://"))
       put("tataskybinge.com", listOf("com.tatasky.binge", "com.tataplay.binge") to listOf("tataplaybinge://"))
       put("discoveryplus.in", listOf("com.discovery.discoveryplus.in", "com.discovery.discoveryplus.androidtv") to listOf("discoveryplus://"))
+      put("primevideo.in", listOf("com.amazon.amazonvideo.livingroom", "com.amazon.avod.thirdpartyclient", "com.amazon.firebat") to listOf("primevideo://", "aiv://"))
+      put("jiotvplus.com", listOf("com.jio.jioplay.tv", "com.jio.media.jiotvplus", "com.jio.jioplay.tv.app") to listOf("jiotv://"))
+      put("airtel.tv", listOf("tv.accedo.airtel.wynk", "com.airtel.tv") to listOf("airtelxstream://"))
+      put("plex.tv", listOf("com.plexapp.android", "com.plexapp.tv") to listOf("plex://"))
+      put("hbomax.com", listOf("com.wbd.stream") to listOf("max://"))
+      put("saavn.com", listOf("com.jio.media.jiobeats", "com.jio.media.jiobeats.tv") to listOf("jiosaavn://"))
       put(
         "hotstar.com",
-        listOf("in.startv.hotstar", "in.startv.hotstartvonly", "in.startv.hotstar.dplus.tv", "com.hotstar.disney") to
+        listOf("in.startv.hotstar", "in.startv.hotstaronly", "in.startv.hotstar.dplus.tv", "com.hotstar.disney", "in.startv.hotstartvonly") to
           listOf("hotstar://home", "hotstar://"),
       )
       put(
         "jiohotstar.com",
-        listOf("in.startv.hotstar", "in.startv.hotstartvonly", "in.startv.hotstar.dplus.tv", "com.hotstar.disney") to
+        listOf("in.startv.hotstar", "in.startv.hotstaronly", "in.startv.hotstar.dplus.tv", "com.hotstar.disney", "in.startv.hotstartvonly") to
           listOf("hotstar://home", "hotstar://"),
       )
     }
 
   private val reverseDnsPrefixes = setOf("com", "org", "net", "tv", "in", "de", "uk", "jp", "io")
   private val webTlds = setOf("com", "org", "net", "tv", "in", "io", "co", "app", "video", "live", "watch", "me")
+  private val tvPackageSuffixes = setOf("tv", "app", "in", "video", "live", "watch", "me")
 
   fun findMetadataPreset(id: String): TvAppShortcut? =
     all.firstOrNull { it.id == id } ?: popularAddableCatalog.firstOrNull { it.id == id }
 
   fun isPackageIdentifier(input: String): Boolean {
     val trimmed = input.trim()
-    val packagePattern = Regex("^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){1,4}$")
+    val packagePattern = Regex("^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){1,5}$")
     if (!packagePattern.matches(trimmed)) return false
     val segments = trimmed.split('.')
-    return segments.first() in reverseDnsPrefixes && segments.last() !in webTlds
+    if (segments.first() !in reverseDnsPrefixes) return false
+    val last = segments.last()
+    if (last !in webTlds) return true
+    return last in tvPackageSuffixes &&
+      segments.size >= 3 &&
+      !(segments.size == 3 && segments.first() == "tv" && last == "tv")
   }
 
   fun normalizeAppLink(input: String): String {
@@ -545,26 +564,46 @@ object TvAppShortcuts {
     return "https://$trimmed"
   }
 
-  fun buildLaunchPlan(shortcut: TvAppShortcut): OttLaunchPlan {
+  fun buildLaunchPlan(
+    shortcut: TvAppShortcut,
+    detectedPackages: List<String> = emptyList(),
+  ): OttLaunchPlan {
     val presetMeta = findMetadataPreset(shortcut.id)
+    val brandMeta =
+      OttBrandResolver.resolveBrandKey(shortcut)
+        ?.let { findMetadataPreset(it) }
     val link = shortcut.appLink.trim()
 
     val uri = runCatching { Uri.parse(link) }.getOrNull()
     val scheme = uri?.scheme?.lowercase().orEmpty()
-    val marketPackage =
-      if (scheme == "market") uri?.getQueryParameter("id")?.trim().orEmpty()
-      else ""
-
     val host = extractHost(link)
+    val marketPackage =
+      when {
+        scheme == "market" -> uri?.getQueryParameter("id")?.trim().orEmpty()
+        (scheme == "http" || scheme == "https") &&
+          host == "play.google.com" &&
+          uri?.encodedPath?.contains("/store/apps/details") == true ->
+          uri.getQueryParameter("id")?.trim().orEmpty()
+        else -> ""
+      }
+
     val domainMatch =
       domainToKnownPackages.entries.firstOrNull { (knownHost, _) ->
         host == knownHost || host.endsWith(".$knownHost")
       }?.value
 
+    val cleanDetected =
+      detectedPackages
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+
     val resolvedPackages =
       buildList {
+        addAll(cleanDetected)
         addAll(shortcut.packageNames)
         if (presetMeta != null) addAll(presetMeta.packageNames)
+        if (brandMeta != null) addAll(brandMeta.packageNames)
         if (marketPackage.isNotEmpty()) add(marketPackage)
         if (domainMatch != null) addAll(domainMatch.first)
       }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -573,6 +612,7 @@ object TvAppShortcuts {
       buildList {
         addAll(shortcut.nativeSchemes)
         if (presetMeta != null) addAll(presetMeta.nativeSchemes)
+        if (brandMeta != null) addAll(brandMeta.nativeSchemes)
         if (domainMatch != null) addAll(domainMatch.second)
       }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
@@ -588,17 +628,25 @@ object TvAppShortcuts {
       }
 
     // Native-first candidates (never hit TV browsers):
-    // 1. Verified app-only custom URI schemes (highest compatibility with Android TV ACTION_VIEW)
-    // 2. Direct Google Play package launcher URI (market://launch?id=<pkg>) so installed apps
-    //    (e.g., Netflix, Prime Video, Hotstar, SonyLIV, ZEE5) open natively without raw intent: parsing errors
-    // 3. Package-scoped Leanback/View/Launcher Intent URIs as secondary native fallbacks
-    // 4. Explicit non-http user link if provided
+    // 1. Package(s) directly confirmed installed on THIS TV via protocol/cache
+    // 2. Verified app-only custom URI schemes (highest compatibility with Android TV ACTION_VIEW)
+    // 3. Package-scoped Leanback/View/Launcher Intent URIs (fail fast with RemoteError when absent
+    //    so Play Store never swallows wrong package variants)
+    // 4. Direct Google Play package launcher URI (market://launch?id=<pkg>) as secondary native
+    //    fallback if firmware rejects intent: URIs
+    // 5. Explicit non-http user link if provided
     val nativeCandidates =
       buildList {
-        addAll(resolvedSchemes)
-        resolvedPackages.forEach { pkg ->
+        cleanDetected.forEach { pkg ->
+          add(
+            "intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LEANBACK_LAUNCHER;package=$pkg;end"
+          )
+          add(
+            "intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=$pkg;end"
+          )
           add("market://launch?id=$pkg")
         }
+        addAll(resolvedSchemes)
         resolvedPackages.forEach { pkg ->
           add(
             "intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LEANBACK_LAUNCHER;package=$pkg;end"
@@ -615,6 +663,9 @@ object TvAppShortcuts {
           add(
             "intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=$pkg;end"
           )
+        }
+        resolvedPackages.forEach { pkg ->
+          add("market://launch?id=$pkg")
         }
         if (!isWebFallback && scheme != "market" && link.isNotEmpty()) {
           add(link)

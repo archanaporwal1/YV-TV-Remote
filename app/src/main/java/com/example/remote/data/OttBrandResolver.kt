@@ -119,6 +119,7 @@ object OttBrandResolver {
       "youtu.be" to "youtube",
       "netflix.com" to "netflix",
       "primevideo.com" to "prime_video",
+      "primevideo.in" to "prime_video",
       "jiocinema.com" to "jiocinema",
       "jiohotstar.com" to "hotstar",
       "hotstar.com" to "hotstar",
@@ -165,15 +166,22 @@ object OttBrandResolver {
       "com.netflix.mediaclient" to "netflix",
       "com.amazon.amazonvideo.livingroom" to "prime_video",
       "com.amazon.avod.thirdpartyclient" to "prime_video",
+      "com.amazon.firebat" to "prime_video",
       "com.jio.media.stb.ondemand" to "jiocinema",
       "com.jio.media.ondemand" to "jiocinema",
+      "com.jio.media.jiocinema" to "jiocinema",
       "in.startv.hotstar" to "hotstar",
+      "in.startv.hotstaronly" to "hotstar",
       "in.startv.hotstartvonly" to "hotstar",
       "in.startv.hotstar.dplus.tv" to "hotstar",
       "com.hotstar.disney" to "hotstar",
       "com.sonyliv" to "sonyliv",
+      "com.sonyliv.tv" to "sonyliv",
       "com.graymatrix.did" to "zee5",
+      "com.zee5.aosp" to "zee5",
+      "com.zee5.tv" to "zee5",
       "com.suntv.sunnxt" to "sunnxt",
+      "com.suntv.sunnxt.tv" to "sunnxt",
       "com.jio.media.jiotvplus" to "jiotv",
       "com.jio.jioplay.tv" to "jiotv",
       "com.jio.jioplay.tv.app" to "jiotv",
@@ -183,6 +191,7 @@ object OttBrandResolver {
       "com.tataplay.binge" to "tata_play_binge",
       "com.mxtech.videoplayer.television" to "mx_player",
       "com.mxtech.videoplayer.ad" to "mx_player",
+      "com.amazon.mxplayer.tv" to "mx_player",
       "com.mxtech.videoplayer.pro" to "mx_player",
       "ahaflix.tv" to "aha",
       "com.aha.video.telugu" to "aha",
@@ -208,11 +217,14 @@ object OttBrandResolver {
       "com.jio.media.jiobeats.tv" to "jiosaavn",
       "com.apple.atve.androidtv.appletv" to "apple_tv",
       "com.apple.atve.sony.appletv" to "apple_tv",
+      "com.apple.atve.amazon.appletv" to "apple_tv",
       "com.spotify.tv.android" to "spotify",
       "com.spotify.music" to "spotify",
       "tv.twitch.android.app" to "twitch",
       "com.plexapp.android" to "plex",
+      "com.plexapp.tv" to "plex",
       "com.crunchyroll.crunchyroid" to "crunchyroll",
+      "com.ellation.crunchyroll" to "crunchyroll",
       "com.discovery.discoveryplus.androidtv" to "discovery_plus",
       "com.discovery.discoveryplus.in" to "discovery_plus",
       "com.wbd.stream" to "max",
@@ -418,7 +430,10 @@ object OttBrandResolver {
 
   private fun extractMarketPackage(rawLink: String): String? {
     val trimmed = rawLink.trim()
-    if (!trimmed.startsWith("market:", ignoreCase = true)) return null
+    val isMarket = trimmed.startsWith("market:", ignoreCase = true)
+    val isPlayStoreUrl =
+      trimmed.contains("play.google.com/store/apps/details", ignoreCase = true)
+    if (!isMarket && !isPlayStoreUrl) return null
     val query = trimmed.substringAfter('?', missingDelimiterValue = "")
     if (query.isEmpty()) return null
     return query

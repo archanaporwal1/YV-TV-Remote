@@ -134,6 +134,8 @@ class RemoteControlClient(
   @Volatile private var serverAnswersClientPings: Boolean = false
   @Volatile private var activeAppLinkProbe: String? = null
   @Volatile private var connectedHost: String? = null
+  @Volatile var lastLaunchedPackage: String? = null
+    private set
   @Volatile var lastServerCertFingerprintSha256: String? = null
     private set
   private val unansweredClientPings = AtomicInteger(0)
@@ -510,8 +512,10 @@ class RemoteControlClient(
           }
           message.hasRemoteError() -> {
             val err = message.remoteError
+            val isAppLinkErrorMsg =
+              err.hasMessage() && err.message.hasRemoteAppLinkLaunchRequest()
             val echoedLink =
-              if (err.hasMessage() && err.message.hasRemoteAppLinkLaunchRequest()) {
+              if (isAppLinkErrorMsg) {
                 err.message.remoteAppLinkLaunchRequest.appLink.trim()
               } else {
                 ""
@@ -520,6 +524,9 @@ class RemoteControlClient(
             when {
               echoedLink.isNotEmpty() -> {
                 _appLinkErrors.tryEmit(echoedLink)
+                if (currentProbe != null && isAppLinkErrorMsg && !appLinksMatch(echoedLink, currentProbe)) {
+                  _appLinkErrors.tryEmit(currentProbe)
+                }
               }
               currentProbe != null -> {
                 // TV rejected the active OTT launch probe without echoing app_link; treat as non-fatal
@@ -654,49 +661,72 @@ class RemoteControlClient(
     return sendRemoteMessage(message)
   }
 
+  private suspend fun sendAppLinkAndAwaitRejection(
+    appLink: String,
+    errorWaitMs: Long,
+  ): Boolean? =
+    coroutineScope {
+      val trimmedCandidate = appLink.trim()
+      activeAppLinkProbe = trimmedCandidate
+      try {
+        val errorMonitor =
+          async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeoutOrNull(errorWaitMs) {
+              appLinkErrors.first { appLinksMatch(it, trimmedCandidate) }
+            } != null
+          }
+        val sent = launchApp(appLink)
+        if (!sent) {
+          errorMonitor.cancel()
+          return@coroutineScope null
+        }
+        errorMonitor.await()
+      } finally {
+        if (activeAppLinkProbe == trimmedCandidate) {
+          activeAppLinkProbe = null
+        }
+      }
+    }
+
   suspend fun launchAppWithPlan(
     plan: OttLaunchPlan,
     errorWaitMs: Long = NATIVE_LAUNCH_ERROR_WAIT_MS,
   ): OttLaunchOutcome =
     appLinkLaunchMutex.withLock {
-      coroutineScope {
-        for (candidate in plan.nativeCandidates) {
-          val trimmedCandidate = candidate.trim()
-          activeAppLinkProbe = trimmedCandidate
-          try {
-            val errorMonitor =
-              async(start = CoroutineStart.UNDISPATCHED) {
-                withTimeoutOrNull(errorWaitMs) {
-                  appLinkErrors.first { it.trim() == trimmedCandidate }
-                } != null
-              }
-            val sent = launchApp(candidate)
-            if (!sent) {
-              errorMonitor.cancel()
-              return@coroutineScope OttLaunchOutcome.FAILED
-            }
-            val rejectedByTv = errorMonitor.await()
-            if (!rejectedByTv) {
-              return@coroutineScope OttLaunchOutcome.LAUNCHED_NATIVE_APP
-            }
-          } finally {
-            if (activeAppLinkProbe == trimmedCandidate) {
-              activeAppLinkProbe = null
-            }
-          }
+      lastLaunchedPackage = null
+      for (candidate in plan.nativeCandidates) {
+        val rejected =
+          sendAppLinkAndAwaitRejection(candidate, errorWaitMs)
+            ?: return@withLock OttLaunchOutcome.FAILED
+        if (!rejected) {
+          lastLaunchedPackage = extractTargetPackageFromAppLink(candidate)
+          return@withLock OttLaunchOutcome.LAUNCHED_NATIVE_APP
         }
-
-        val fallback = plan.browserFallback
-        if (!fallback.isNullOrBlank()) {
-          return@coroutineScope if (launchApp(fallback)) {
-            OttLaunchOutcome.OPENED_IN_BROWSER
-          } else {
-            OttLaunchOutcome.FAILED
-          }
-        }
-
-        OttLaunchOutcome.FAILED
       }
+
+      val fallback = plan.browserFallback
+      if (!fallback.isNullOrBlank()) {
+        val rejected =
+          sendAppLinkAndAwaitRejection(
+            fallback,
+            minOf(errorWaitMs, BROWSER_LAUNCH_ERROR_WAIT_MS),
+          )
+        return@withLock when (rejected) {
+          false -> OttLaunchOutcome.OPENED_IN_BROWSER
+          null, true -> OttLaunchOutcome.FAILED
+        }
+      }
+
+      OttLaunchOutcome.FAILED
+    }
+
+  suspend fun launchAppVerified(
+    appLink: String,
+    errorWaitMs: Long = BROWSER_LAUNCH_ERROR_WAIT_MS,
+  ): Boolean? =
+    appLinkLaunchMutex.withLock {
+      val rejected = sendAppLinkAndAwaitRejection(appLink, errorWaitMs) ?: return@withLock null
+      !rejected
     }
 
   private suspend fun sendRemoteMessage(
@@ -786,6 +816,7 @@ class RemoteControlClient(
   companion object {
     const val DEFAULT_REMOTE_PORT = 6466
     const val NATIVE_LAUNCH_ERROR_WAIT_MS = 420L
+    const val BROWSER_LAUNCH_ERROR_WAIT_MS = 350L
     const val DEFAULT_KEEPALIVE_INTERVAL_MS = 12_000L
     const val DEFAULT_SOCKET_READ_TIMEOUT_MS = 16_000
     const val DEFAULT_STALE_CONNECTION_TIMEOUT_MS = 30_000L
@@ -797,6 +828,24 @@ class RemoteControlClient(
     private val eventSequence = AtomicLong(1L)
 
     private fun nextEventId(): Long = eventSequence.getAndIncrement()
+
+    internal fun appLinksMatch(a: String, b: String): Boolean {
+      val cleanA = a.trim().trimEnd('/')
+      val cleanB = b.trim().trimEnd('/')
+      return cleanA.equals(cleanB, ignoreCase = true)
+    }
+
+    internal fun extractTargetPackageFromAppLink(appLink: String): String? {
+      val trimmed = appLink.trim()
+      if (trimmed.isEmpty()) return null
+      val intentPkg = Regex("""(?:^|;)package=([a-zA-Z0-9_.]+)(?:;|$)""").find(trimmed)?.groupValues?.getOrNull(1)
+      if (!intentPkg.isNullOrBlank()) return intentPkg
+      if (trimmed.startsWith("market://", ignoreCase = true)) {
+        val idParam = Regex("""[?&]id=([a-zA-Z0-9_.]+)""").find(trimmed)?.groupValues?.getOrNull(1)
+        if (!idParam.isNullOrBlank()) return idParam
+      }
+      return null
+    }
 
     fun negotiateFeatureCode(serverFeatureCode: Int): Int {
       if (serverFeatureCode <= 0) return DEFAULT_FEATURE_CODE

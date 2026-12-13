@@ -75,14 +75,21 @@ class TvDiscoveryManager(context: Context) {
 
     val channel = Channel<NsdServiceInfo>(Channel.UNLIMITED)
     resolveQueueChannel = channel
-    val queuedServices = ConcurrentHashMap.newKeySet<String>()
+    val inFlightResolutions = ConcurrentHashMap.newKeySet<String>()
 
     resolveWorkerJob =
       scope.launch {
         for (serviceInfo in channel) {
-          val resolved = resolveSequentially(serviceInfo)
-          if (resolved != null) {
-            upsertDiscoveredTv(resolved)
+          val svcName = serviceInfo.serviceName.orEmpty()
+          try {
+            val resolved = resolveSequentially(serviceInfo)
+            if (resolved != null) {
+              upsertDiscoveredTv(resolved)
+            }
+          } finally {
+            if (svcName.isNotBlank()) {
+              inFlightResolutions.remove(svcName)
+            }
           }
         }
       }
@@ -111,14 +118,16 @@ class TvDiscoveryManager(context: Context) {
             if (name.isNotBlank()) {
               cancelPendingRemoval(name)
             }
-            if (type.contains(SERVICE_TYPE_MATCH) &&
-              name.isNotBlank() &&
-              queuedServices.add(name)
-            ) {
+            if (type.contains(SERVICE_TYPE_MATCH) && name.isNotBlank()) {
               if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                registerModernServiceInfoCallback(manager, service, name)
-              } else {
-                resolveQueueChannel?.trySend(service)
+                if (!activeInfoCallbacks.containsKey(name)) {
+                  registerModernServiceInfoCallback(manager, service, name)
+                }
+              } else if (inFlightResolutions.add(name)) {
+                val enqueued = resolveQueueChannel?.trySend(service)?.isSuccess == true
+                if (!enqueued) {
+                  inFlightResolutions.remove(name)
+                }
               }
             }
           }
@@ -128,7 +137,7 @@ class TvDiscoveryManager(context: Context) {
           runCatching {
             val name = service.serviceName.orEmpty()
             if (name.isNotBlank()) {
-              queuedServices.remove(name)
+              inFlightResolutions.remove(name)
               unregisterModernServiceInfoCallback(manager, name)
               scheduleRemovalAfterGracePeriod(name)
             }

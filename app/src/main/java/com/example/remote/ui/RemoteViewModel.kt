@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.Color
 import com.example.remote.data.AppSettings
 import com.example.remote.data.CustomOttIconStyle
 import com.example.remote.data.DetectedTvApp
+import com.example.remote.data.OttBrandResolver
 import com.example.remote.data.PreferredPadMode
 import com.example.remote.data.RemotePreferencesStore
 import com.example.remote.data.RemoteUiPreferences
@@ -1320,7 +1321,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     ) {
       selectProfile(savedTv.profileId)
     }
-    val target =
+    val baseTarget =
       PendingConnectionTarget(
         ipAddress = savedTv.ipAddress,
         controlPort = savedTv.port,
@@ -1328,6 +1329,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         customName = savedTv.customName,
         profileId = savedTv.profileId,
       )
+    val target = resolveFresherTarget(baseTarget) ?: baseTarget
     connectWithAutoPair(target)
   }
 
@@ -1680,15 +1682,21 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     val normalized = TvAppShortcuts.normalizeAppLink(clean)
     feedbackManager.trigger(FeedbackCue.POWER_OR_APP, _uiState.value.settings)
     viewModelScope.launch(safeCoroutineHandler) {
+      var launchAccepted: Boolean? = null
       val sent =
         sendWithAutoRecovery(userInitiated = true) {
-          remoteClient.launchApp(normalized)
+          val verified = remoteClient.launchAppVerified(normalized)
+          launchAccepted = verified
+          verified != null
         }
       _uiState.update {
         it.copy(
           statusBannerMessage =
-            if (sent) "Opened link on TV"
-            else "Connect to your TV to open links on screen.",
+            when {
+              !sent -> "Connect to your TV to open links on screen."
+              launchAccepted == false -> "Couldn't open link — TV has no browser or matching app."
+              else -> "Opened link on TV"
+            },
         )
       }
     }
@@ -1933,6 +1941,24 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
+  private fun findDetectedPackagesForShortcut(shortcut: TvAppShortcut): List<String> {
+    val tvKey = activeTvKey()
+    val shortcutBrand = OttBrandResolver.resolveBrandKey(shortcut)
+    val knownLower = shortcut.packageNames.map { it.trim().lowercase() }.toSet()
+    return detectedTvAppsCache
+      .asSequence()
+      .filter { it.tvKey == tvKey }
+      .sortedByDescending { it.lastSeenAt }
+      .map { it.packageName.trim() }
+      .filter { pkg ->
+        if (pkg.isEmpty()) return@filter false
+        if (pkg.lowercase() in knownLower) return@filter true
+        shortcutBrand != null && OttBrandResolver.resolveBrandKey(packageNames = listOf(pkg)) == shortcutBrand
+      }
+      .distinct()
+      .toList()
+  }
+
   fun launchShortcut(shortcut: TvAppShortcut) {
     feedbackManager.trigger(FeedbackCue.POWER_OR_APP, _uiState.value.settings)
     _uiState.update { it.copy(showOttAppsSheet = false) }
@@ -1968,10 +1994,12 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
           }
           return@launch
         }
-        val plan = TvAppShortcuts.buildLaunchPlan(shortcut)
+        val detectedPackages = findDetectedPackagesForShortcut(shortcut)
+        val plan = TvAppShortcuts.buildLaunchPlan(shortcut, detectedPackages)
         var outcome = remoteClient.launchAppWithPlan(plan)
         if (
           outcome == OttLaunchOutcome.FAILED &&
+          !remoteClient.isConnectionHealthy() &&
           _uiState.value.connectionStatus !is ConnectionStatus.Pairing &&
           ensureConnectedForCommand(forceReconnect = true, userInitiated = true)
         ) {
@@ -1980,10 +2008,13 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         val banner =
           when (outcome) {
             OttLaunchOutcome.LAUNCHED_NATIVE_APP -> {
-              val primaryPkg = shortcut.packageNames.firstOrNull().orEmpty()
-              if (primaryPkg.isNotEmpty()) {
+              val confirmedPkg =
+                remoteClient.lastLaunchedPackage
+                  ?: detectedPackages.firstOrNull()
+                  ?: if (shortcut.packageNames.size == 1) shortcut.packageNames.firstOrNull().orEmpty() else ""
+              if (confirmedPkg.isNotEmpty()) {
                 handleDetectedTvApp(
-                  packageName = primaryPkg,
+                  packageName = confirmedPkg,
                   label = shortcut.name,
                   allowAutoAdd = false,
                 )
@@ -1992,7 +2023,11 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             }
             OttLaunchOutcome.OPENED_IN_BROWSER -> "${shortcut.name} app not on TV — opening in TV browser..."
             OttLaunchOutcome.FAILED ->
-              "Connect to your TV to launch ${shortcut.name}."
+              if (remoteClient.isConnectionHealthy()) {
+                "Couldn't open ${shortcut.name} — app isn't installed on your TV."
+              } else {
+                "Connect to your TV to launch ${shortcut.name}."
+              }
           }
         _uiState.update { it.copy(statusBannerMessage = banner) }
       }
@@ -2432,6 +2467,29 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update { it.copy(statusBannerMessage = "Added ${preset.name} to OTT Apps") }
   }
 
+  private fun extractPackagesFromInputs(
+    cleanPkg: String,
+    rawLink: String,
+    normalizedLink: String,
+  ): List<String> =
+    buildList {
+      if (cleanPkg.isNotEmpty()) {
+        val pkgFromUrl =
+          Regex("""[?&]id=([a-zA-Z0-9_.]+)""").find(cleanPkg)?.groupValues?.getOrNull(1)
+        add(pkgFromUrl ?: cleanPkg)
+      }
+      if (TvAppShortcuts.isPackageIdentifier(rawLink)) add(rawLink)
+      val linkIdParam =
+        if (normalizedLink.startsWith("market:", ignoreCase = true) ||
+          normalizedLink.contains("play.google.com/store/apps/details", ignoreCase = true)
+        ) {
+          Regex("""[?&]id=([a-zA-Z0-9_.]+)""").find(normalizedLink)?.groupValues?.getOrNull(1)
+        } else {
+          null
+        }
+      if (!linkIdParam.isNullOrBlank()) add(linkIdParam)
+    }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
   fun addCustomOttShortcut(
     name: String,
     appLink: String,
@@ -2446,11 +2504,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     val normalizedLink = TvAppShortcuts.normalizeAppLink(rawLink)
     if (cleanName.isEmpty() || (normalizedLink.isEmpty() && cleanPkg.isEmpty())) return
 
-    val resolvedPackages =
-      buildList {
-        if (cleanPkg.isNotEmpty()) add(cleanPkg)
-        if (TvAppShortcuts.isPackageIdentifier(rawLink)) add(rawLink)
-      }.distinct()
+    val resolvedPackages = extractPackagesFromInputs(cleanPkg, rawLink, normalizedLink)
 
     feedbackManager.trigger(FeedbackCue.CONFIRM_CHIME, _uiState.value.settings)
     val newShortcut =
@@ -2488,11 +2542,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     val normalizedLink = TvAppShortcuts.normalizeAppLink(rawLink)
     if (cleanName.isEmpty() || (normalizedLink.isEmpty() && cleanPkg.isEmpty())) return
 
-    val resolvedPackages =
-      buildList {
-        if (cleanPkg.isNotEmpty()) add(cleanPkg)
-        if (TvAppShortcuts.isPackageIdentifier(rawLink)) add(rawLink)
-      }.distinct()
+    val resolvedPackages = extractPackagesFromInputs(cleanPkg, rawLink, normalizedLink)
 
     feedbackManager.trigger(FeedbackCue.CONFIRM_CHIME, _uiState.value.settings)
     updateUiPreferences { current ->

@@ -172,18 +172,26 @@ class RemotePreferencesStore(context: Context) {
       val array = JSONArray(raw)
       buildList {
         for (i in 0 until array.length()) {
-          val obj = array.getJSONObject(i)
-          add(
-            SavedTvConnection(
-              id = obj.getString("id"),
-              profileId = obj.optString("profileId", DEFAULT_PROFILE_ID),
-              customName = obj.getString("customName"),
-              deviceName = obj.optString("deviceName", obj.getString("customName")),
-              ipAddress = obj.getString("ipAddress"),
-              port = obj.optInt("port", 6466),
-              lastConnectedAt = obj.optLong("lastConnectedAt", System.currentTimeMillis()),
+          val obj = array.optJSONObject(i) ?: continue
+          runCatching {
+            val id = obj.optString("id").trim()
+            val ip = obj.optString("ipAddress").trim()
+            val customName = obj.optString("customName").trim()
+            if (id.isEmpty() || ip.isEmpty()) return@runCatching
+            val safeName = customName.ifEmpty { ip }
+            val safePort = obj.optInt("port", 6466).takeIf { it in 1..65535 } ?: 6466
+            add(
+              SavedTvConnection(
+                id = id,
+                profileId = obj.optString("profileId", DEFAULT_PROFILE_ID).ifBlank { DEFAULT_PROFILE_ID },
+                customName = safeName,
+                deviceName = obj.optString("deviceName", safeName).ifBlank { safeName },
+                ipAddress = ip,
+                port = safePort,
+                lastConnectedAt = obj.optLong("lastConnectedAt", System.currentTimeMillis()),
+              )
             )
-          )
+          }
         }
       }
     } catch (_: Exception) {

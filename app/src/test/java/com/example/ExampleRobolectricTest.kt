@@ -3309,6 +3309,194 @@ class ExampleRobolectricTest {
     org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     serverThread.join(1_500L)
   }
+
+  @Test
+  fun `tv app shortcuts accurately distinguish android tv packages from web domains`() {
+    assertTrue(com.example.remote.data.TvAppShortcuts.isPackageIdentifier("com.google.android.youtube.tv"))
+    assertTrue(com.example.remote.data.TvAppShortcuts.isPackageIdentifier("com.jio.jioplay.tv"))
+    assertTrue(com.example.remote.data.TvAppShortcuts.isPackageIdentifier("tv.twitch.android.app"))
+    assertTrue(com.example.remote.data.TvAppShortcuts.isPackageIdentifier("in.stage.tv"))
+    assertTrue(com.example.remote.data.TvAppShortcuts.isPackageIdentifier("com.discovery.discoveryplus.in"))
+
+    assertFalse(com.example.remote.data.TvAppShortcuts.isPackageIdentifier("tubitv.com"))
+    assertFalse(com.example.remote.data.TvAppShortcuts.isPackageIdentifier("tv.apple.com"))
+    assertFalse(com.example.remote.data.TvAppShortcuts.isPackageIdentifier("aha.video"))
+    assertFalse(com.example.remote.data.TvAppShortcuts.isPackageIdentifier("app.plex.tv"))
+    assertFalse(com.example.remote.data.TvAppShortcuts.isPackageIdentifier("hoichoi.tv"))
+  }
+
+  @Test
+  fun `buildLaunchPlan prioritizes detected packages puts leanback intents before market launch and resolves play store urls`() {
+    val hotstar = com.example.remote.data.TvAppShortcuts.all.first { it.id == "hotstar" }
+    val defaultPlan = com.example.remote.data.TvAppShortcuts.buildLaunchPlan(hotstar)
+    val firstLeanbackIdx = defaultPlan.nativeCandidates.indexOfFirst { it.contains("LEANBACK_LAUNCHER") }
+    val firstMarketIdx = defaultPlan.nativeCandidates.indexOfFirst { it.startsWith("market://launch?id=") }
+    assertTrue("Expected LEANBACK_LAUNCHER intent candidate", firstLeanbackIdx >= 0)
+    assertTrue("Expected market://launch fallback candidate", firstMarketIdx >= 0)
+    assertTrue(
+      "Expected LEANBACK_LAUNCHER ($firstLeanbackIdx) to precede market://launch ($firstMarketIdx) so Play Store doesn't swallow missing packages",
+      firstLeanbackIdx < firstMarketIdx,
+    )
+    assertTrue(
+      "Expected corrected in.startv.hotstaronly package variant in hotstar candidates",
+      defaultPlan.nativeCandidates.any { it.contains("in.startv.hotstaronly") },
+    )
+
+    val detectedPlan =
+      com.example.remote.data.TvAppShortcuts.buildLaunchPlan(
+        hotstar,
+        detectedPackages = listOf("in.startv.hotstaronly"),
+      )
+    assertTrue(
+      "Expected detected TV package to be placed first in launch candidates",
+      detectedPlan.nativeCandidates.first().contains("in.startv.hotstaronly"),
+    )
+
+    val playUrlShortcut =
+      com.example.remote.data.TvAppShortcut(
+        id = "custom_play",
+        name = "SonyLIV",
+        badge = "SL",
+        appLink = "https://play.google.com/store/apps/details?id=com.sonyliv.tv",
+        accentColor = androidx.compose.ui.graphics.Color(0xFF0066FF),
+        packageNames = emptyList(),
+        isCustom = true,
+      )
+    val playPlan = com.example.remote.data.TvAppShortcuts.buildLaunchPlan(playUrlShortcut)
+    assertTrue(playPlan.nativeCandidates.any { it.contains("package=com.sonyliv.tv") })
+    assertTrue(playPlan.nativeCandidates.any { it.contains("package=com.sonyliv") })
+    assertEquals(
+      "https://play.google.com/store/apps/details?id=com.sonyliv.tv",
+      playPlan.browserFallback,
+    )
+  }
+
+  @Test
+  fun `remote control client returns FAILED when TV rejects browser fallback and matches normalized error URIs`() {
+    kotlinx.coroutines.runBlocking {
+      val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+      val certManager = CertificateManager(app)
+      val serverKeyStore = certManager.ensureClientIdentity()
+      val kmf =
+        javax.net.ssl.KeyManagerFactory.getInstance(
+          javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()
+        ).apply {
+          init(serverKeyStore, "yvtv_remote_keystore_pass".toCharArray())
+        }
+      val trustAll =
+        object : javax.net.ssl.X509TrustManager {
+          override fun checkClientTrusted(
+            chain: Array<out java.security.cert.X509Certificate>?,
+            authType: String?,
+          ) {}
+          override fun checkServerTrusted(
+            chain: Array<out java.security.cert.X509Certificate>?,
+            authType: String?,
+          ) {}
+          override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+        }
+      val serverSslContext =
+        javax.net.ssl.SSLContext.getInstance("TLS").apply {
+          init(kmf.keyManagers, arrayOf<javax.net.ssl.TrustManager>(trustAll), null)
+        }
+      val serverSocket =
+        (serverSslContext.serverSocketFactory.createServerSocket(0) as javax.net.ssl.SSLServerSocket)
+          .apply { needClientAuth = false }
+
+      val serverThread =
+        Thread {
+          try {
+            val client = serverSocket.accept() as javax.net.ssl.SSLSocket
+            client.startHandshake()
+            val cfg =
+              com.example.proto.remote.RemoteMessage.newBuilder()
+                .setRemoteConfigure(
+                  com.example.proto.remote.RemoteConfigure.newBuilder().setCode1(622).build()
+                )
+                .build()
+            com.example.remote.protocol.DelimitedStreamHelper.writeMessage(client.outputStream, cfg)
+
+            val input = client.inputStream
+            while (!client.isClosed) {
+              val frame = com.example.remote.protocol.DelimitedStreamHelper.readDelimitedBytes(input) ?: break
+              val msg = com.example.proto.remote.RemoteMessage.parseFrom(frame)
+              if (msg.hasRemoteAppLinkLaunchRequest()) {
+                val requested = msg.remoteAppLinkLaunchRequest.appLink
+                // Simulate TV having no browser and echoing URI with a trailing slash difference
+                val echoedUri = if (requested.startsWith("https://")) "${requested.trimEnd('/')}/" else requested
+                val errMsg =
+                  com.example.proto.remote.RemoteMessage.newBuilder()
+                    .setRemoteError(
+                      com.example.proto.remote.RemoteError.newBuilder()
+                        .setValue(true)
+                        .setMessage(
+                          com.example.proto.remote.RemoteMessage.newBuilder()
+                            .setRemoteAppLinkLaunchRequest(
+                              com.example.proto.remote.RemoteAppLinkLaunchRequest.newBuilder()
+                                .setAppLink(echoedUri)
+                                .build()
+                            )
+                            .build()
+                        )
+                        .build()
+                    )
+                    .build()
+                com.example.remote.protocol.DelimitedStreamHelper.writeMessage(client.outputStream, errMsg)
+              }
+            }
+            client.close()
+          } catch (_: Throwable) {
+          } finally {
+            try { serverSocket.close() } catch (_: Exception) {}
+          }
+        }.apply { start() }
+
+      val client = com.example.remote.protocol.RemoteControlClient(certificateManager = certManager)
+      client.connect("127.0.0.1", serverSocket.localPort)
+      val deadline = System.currentTimeMillis() + 3_000L
+      while (System.currentTimeMillis() < deadline && !client.isConnectionHealthy()) {
+        kotlinx.coroutines.delay(20L)
+      }
+      assertTrue(client.isConnectionHealthy())
+
+      val plan =
+        com.example.remote.data.OttLaunchPlan(
+          nativeCandidates = listOf("intent:#Intent;action=android.intent.action.MAIN;package=com.missing.app;end"),
+          browserFallback = "https://missing-app.example.com",
+        )
+      val outcome = client.launchAppWithPlan(plan)
+      assertEquals(
+        "Browser fallback rejected by TV must return FAILED instead of OPENED_IN_BROWSER",
+        com.example.remote.protocol.OttLaunchOutcome.FAILED,
+        outcome,
+      )
+
+      client.disconnect()
+      serverThread.join(1_500L)
+    }
+  }
+
+  @Test
+  fun `preferences store filters invalid saved connections and clamps invalid ports`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefs = context.getSharedPreferences("yvtv_remote_prefs", Context.MODE_PRIVATE)
+    prefs.edit().putString(
+      "saved_tv_connections_json",
+      """
+      [
+        {"id":"","profileId":"prof_home","customName":"Bad","deviceName":"Bad","ipAddress":"192.168.1.2","port":6466,"lastConnectedAt":1},
+        {"id":"tv_no_ip","profileId":"prof_home","customName":"NoIP","deviceName":"NoIP","ipAddress":"   ","port":6466,"lastConnectedAt":2},
+        {"id":"tv_bad_port","profileId":"prof_home","customName":"Living","deviceName":"Living","ipAddress":"192.168.1.99","port":-5,"lastConnectedAt":3}
+      ]
+      """.trimIndent(),
+    ).commit()
+
+    val store = RemotePreferencesStore(context)
+    val loaded = store.loadSavedConnections()
+    assertEquals(1, loaded.size)
+    assertEquals("tv_bad_port", loaded.first().id)
+    assertEquals(6466, loaded.first().port)
+  }
 }
 
 

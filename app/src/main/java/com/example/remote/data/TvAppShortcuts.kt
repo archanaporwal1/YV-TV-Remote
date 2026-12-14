@@ -686,6 +686,201 @@ object TvAppShortcuts {
     )
   }
 
+  fun extractFirstUrlOrLink(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val explicitUrl =
+      Regex("""(?:https?|market)://[^\s<>"]+""", RegexOption.IGNORE_CASE)
+        .find(trimmed)
+        ?.value
+        ?.trimEnd('.', ',', ';', ')', '!', '?', ']')
+    if (explicitUrl != null) return explicitUrl
+    val wwwUrl =
+      Regex("""(?:www\.[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?:/[^\s<>"]*)?)""", RegexOption.IGNORE_CASE)
+        .find(trimmed)
+        ?.value
+        ?.trimEnd('.', ',', ';', ')', '!', '?', ']')
+    if (wwwUrl != null) return "https://$wwwUrl"
+    if (trimmed.any { it.isWhitespace() }) return null
+    if (isPackageIdentifier(trimmed)) return "market://details?id=$trimmed"
+    val bareDomainMatch =
+      Regex("""^([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)(?:/[^\s<>"]*)?$""").matchEntire(trimmed)
+        ?: return null
+    val host = bareDomainMatch.groupValues[1].lowercase()
+    val tld = host.substringAfterLast('.')
+    val knownDomainMatched = domainToKnownPackages.keys.any { host == it || host.endsWith(".$it") }
+    val validWebTld = tld in webTlds || (tld.length == 2 && tld.all { it.isLetter() })
+    return if (knownDomainMatched || validWebTld || trimmed.contains('/')) {
+      "https://$trimmed"
+    } else {
+      null
+    }
+  }
+
+  fun looksLikeUrlOrLink(raw: String): Boolean = extractFirstUrlOrLink(raw) != null
+
+  fun buildSearchLaunchPlan(
+    shortcut: TvAppShortcut,
+    query: String,
+    detectedPackages: List<String> = emptyList(),
+  ): OttLaunchPlan? {
+    val cleanQuery = query.trim()
+    if (cleanQuery.isEmpty()) return null
+    val encoded = Uri.encode(cleanQuery)
+    val brandKey = OttBrandResolver.resolveBrandKey(shortcut) ?: shortcut.id
+    val presetMeta = findMetadataPreset(shortcut.id)
+    val brandMeta = brandKey.let { findMetadataPreset(it) }
+
+    val cleanDetected =
+      detectedPackages.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    val resolvedPackages =
+      buildList {
+        addAll(cleanDetected)
+        addAll(shortcut.packageNames)
+        if (presetMeta != null) addAll(presetMeta.packageNames)
+        if (brandMeta != null) addAll(brandMeta.packageNames)
+      }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+    val searchUrl =
+      when (brandKey) {
+        "youtube" -> "https://www.youtube.com/results?search_query=$encoded"
+        "netflix" -> "https://www.netflix.com/search?q=$encoded"
+        "prime_video" -> "https://app.primevideo.com/search?phrase=$encoded"
+        "hotstar" -> "https://www.jiohotstar.com/in/explore?search_query=$encoded"
+        "jiocinema" -> "https://www.jiocinema.com/search/$encoded"
+        "sonyliv" -> "https://www.sonyliv.com/search?q=$encoded"
+        "zee5" -> "https://www.zee5.com/search?q=$encoded"
+        "sunnxt" -> "https://www.sunnxt.com/search?q=$encoded"
+        "airtel_xstream" -> "https://www.airtelxstream.in/search?q=$encoded"
+        "mx_player" -> "https://www.mxplayer.in/search?q=$encoded"
+        "aha" -> "https://www.aha.video/search?q=$encoded"
+        "spotify" -> "https://open.spotify.com/search/$encoded"
+        "apple_tv" -> "https://tv.apple.com/search?term=$encoded"
+        "twitch" -> "https://www.twitch.tv/search?term=$encoded"
+        "plex" -> "https://app.plex.tv/desktop/#!/search?query=$encoded"
+        "crunchyroll" -> "https://www.crunchyroll.com/search?q=$encoded"
+        "jiosaavn" -> "https://www.jiosaavn.com/search/$encoded"
+        "discovery_plus" -> "https://www.discoveryplus.com/search?q=$encoded"
+        "max" -> "https://play.max.com/search?q=$encoded"
+        "hulu" -> "https://www.hulu.com/search?q=$encoded"
+        else -> {
+          val normalizedBase = normalizeAppLink(shortcut.appLink)
+          val baseUri = runCatching { Uri.parse(normalizedBase) }.getOrNull()
+          val host = baseUri?.host?.takeIf { it.isNotBlank() }
+          if (host != null && (baseUri.scheme == "http" || baseUri.scheme == "https")) {
+            "${baseUri.scheme}://$host/search?q=$encoded"
+          } else {
+            return buildLaunchPlan(shortcut, detectedPackages)
+          }
+        }
+      }
+
+    val uri = runCatching { Uri.parse(searchUrl) }.getOrNull()
+    val scheme = uri?.scheme?.lowercase().orEmpty()
+    val rawHost = uri?.host.orEmpty()
+    val path = uri?.encodedPath.orEmpty()
+    val queryPart = uri?.encodedQuery?.let { "?$it" }.orEmpty()
+    val hostAndPath = "$rawHost$path$queryPart"
+
+    val customSchemeSearches =
+      when (brandKey) {
+        "youtube" -> listOf("vnd.youtube://results?search_query=$encoded")
+        "spotify" -> listOf("spotify:search:$encoded")
+        else -> emptyList()
+      }
+
+    val nativeCandidates =
+      buildList {
+        addAll(customSchemeSearches)
+        if (hostAndPath.isNotEmpty() && (scheme == "http" || scheme == "https")) {
+          resolvedPackages.forEach { pkg ->
+            add(
+              "intent://$hostAndPath#Intent;scheme=$scheme;action=android.intent.action.VIEW;package=$pkg;end"
+            )
+          }
+        }
+      }.distinct()
+
+    return OttLaunchPlan(
+      nativeCandidates = nativeCandidates,
+      browserFallback = searchUrl,
+    )
+  }
+
+  fun buildUrlInjectionPlan(
+    rawUrl: String,
+    detectedPackages: List<String> = emptyList(),
+  ): OttLaunchPlan {
+    val normalized = normalizeAppLink(rawUrl)
+    val uri = runCatching { Uri.parse(normalized) }.getOrNull()
+    val scheme = uri?.scheme?.lowercase().orEmpty()
+    val host = extractHost(normalized)
+    val rawHost = uri?.host.orEmpty()
+    val path = uri?.encodedPath.orEmpty()
+    val queryPart = uri?.encodedQuery?.let { "?$it" }.orEmpty()
+    val hostAndPath = "$rawHost$path$queryPart"
+
+    val cleanDetected =
+      detectedPackages.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    val domainMatch =
+      domainToKnownPackages.entries.firstOrNull { (knownHost, _) ->
+        host == knownHost || host.endsWith(".$knownHost")
+      }?.value
+
+    val youtubeVideoId =
+      when {
+        host == "youtu.be" -> uri?.pathSegments?.firstOrNull()?.takeIf { it.isNotBlank() }
+        host == "youtube.com" || host.endsWith(".youtube.com") -> {
+          uri?.getQueryParameter("v")?.takeIf { it.isNotBlank() }
+            ?: uri?.pathSegments?.let { segs ->
+              val idx = segs.indexOfFirst { it == "shorts" || it == "live" || it == "embed" }
+              if (idx >= 0 && idx + 1 < segs.size) segs[idx + 1].takeIf { it.isNotBlank() } else null
+            }
+        }
+        else -> null
+      }
+
+    val youtubePackages =
+      if (youtubeVideoId != null || host == "youtu.be" || host == "youtube.com" || host.endsWith(".youtube.com")) {
+        findMetadataPreset("youtube")?.packageNames.orEmpty()
+      } else {
+        emptyList()
+      }
+
+    val resolvedPackages =
+      buildList {
+        addAll(cleanDetected)
+        addAll(youtubePackages)
+        if (domainMatch != null) addAll(domainMatch.first)
+      }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+    val nativeCandidates =
+      buildList {
+        if (youtubeVideoId != null) {
+          add("vnd.youtube://$youtubeVideoId")
+          resolvedPackages.forEach { pkg ->
+            add(
+              "intent://www.youtube.com/watch?v=$youtubeVideoId#Intent;scheme=https;action=android.intent.action.VIEW;package=$pkg;end"
+            )
+          }
+        }
+        if (hostAndPath.isNotEmpty() && (scheme == "http" || scheme == "https")) {
+          resolvedPackages.forEach { pkg ->
+            add(
+              "intent://$hostAndPath#Intent;scheme=$scheme;action=android.intent.action.VIEW;package=$pkg;end"
+            )
+          }
+        }
+      }.distinct()
+
+    return OttLaunchPlan(
+      nativeCandidates = nativeCandidates,
+      browserFallback =
+        if (youtubeVideoId != null) "https://www.youtube.com/watch?v=$youtubeVideoId"
+        else normalized.takeIf { it.isNotBlank() },
+    )
+  }
+
   private fun extractHost(url: String): String {
     val parsed = runCatching { Uri.parse(url.trim()) }.getOrNull() ?: return ""
     return parsed.host?.lowercase()?.removePrefix("www.").orEmpty()

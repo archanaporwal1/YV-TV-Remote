@@ -169,8 +169,18 @@ class RemoteProtocolUnitTest {
       (openPrime as com.example.remote.voice.ParsedVoiceCommand.OpenOttApp).shortcut.id,
     )
 
-    assertNull(parser.parse("search for Stranger Things"))
-    assertNull(parser.parse("Please search for Inception"))
+    val searchStranger = parser.parse("search for Stranger Things")
+    org.junit.Assert.assertTrue(searchStranger is com.example.remote.voice.ParsedVoiceCommand.SearchTv)
+    assertEquals(
+      "stranger things",
+      (searchStranger as com.example.remote.voice.ParsedVoiceCommand.SearchTv).query,
+    )
+    val searchInception = parser.parse("Please search for Inception")
+    org.junit.Assert.assertTrue(searchInception is com.example.remote.voice.ParsedVoiceCommand.SearchTv)
+    assertEquals(
+      "inception",
+      (searchInception as com.example.remote.voice.ParsedVoiceCommand.SearchTv).query,
+    )
     assertNull(parser.parse("Lo-fi focus beats"))
     assertNull(parser.parse("google assistant"))
     assertNull(parser.parse("   "))

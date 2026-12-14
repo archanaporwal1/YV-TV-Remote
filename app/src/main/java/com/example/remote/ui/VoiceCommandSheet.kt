@@ -70,14 +70,6 @@ private data class QuickVoicePrompt(
   val phrase: String,
 )
 
-private val quickVoicePrompts =
-  listOf(
-    QuickVoicePrompt("open_netflix", "Open Netflix"),
-    QuickVoicePrompt("volume_up", "Volume up"),
-    QuickVoicePrompt("pause", "Pause"),
-    QuickVoicePrompt("go_home", "Go Home"),
-  )
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VoiceCommandSheet(
@@ -89,9 +81,34 @@ fun VoiceCommandSheet(
   onStopListening: () -> Unit,
   onRequestMicPermission: () -> Unit,
   onRunVoiceCommandText: (String) -> Unit,
+  availableShortcuts: List<com.example.remote.data.TvAppShortcut> = emptyList(),
+  verifiedOnTvIds: Set<String> = emptySet(),
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var fallbackCommandText by remember { mutableStateOf("") }
+  val adaptivePrompts =
+    remember(availableShortcuts, verifiedOnTvIds) {
+      val prioritizedApps =
+        availableShortcuts
+          .sortedByDescending { it.id in verifiedOnTvIds }
+          .take(2)
+      buildList {
+        if (prioritizedApps.isNotEmpty()) {
+          val first = prioritizedApps.first()
+          add(QuickVoicePrompt("open_${first.id}", "Open ${first.name}"))
+        } else {
+          add(QuickVoicePrompt("open_netflix", "Open Netflix"))
+        }
+        add(QuickVoicePrompt("volume_up", "Volume up"))
+        add(QuickVoicePrompt("mute", "Mute"))
+        add(QuickVoicePrompt("pause", "Pause"))
+        add(QuickVoicePrompt("go_home", "Go Home"))
+        if (prioritizedApps.size > 1) {
+          val second = prioritizedApps[1]
+          add(QuickVoicePrompt("open_${second.id}", "Open ${second.name}"))
+        }
+      }
+    }
 
   val rmsScale by
     animateFloatAsState(
@@ -326,7 +343,7 @@ fun VoiceCommandSheet(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(quickVoicePrompts, key = { it.tag }) { item ->
+            items(adaptivePrompts, key = { it.tag }) { item ->
               SuggestionChip(
                 onClick = { onRunVoiceCommandText(item.phrase) },
                 label = { Text(item.phrase, maxLines = 1, softWrap = false) },

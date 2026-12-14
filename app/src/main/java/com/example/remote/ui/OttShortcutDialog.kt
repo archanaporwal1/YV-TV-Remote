@@ -103,12 +103,17 @@ fun AddOrEditOttShortcutDialog(
 
   val effectiveBadge =
     badge.trim().ifEmpty { TvAppShortcuts.suggestBadge(name.ifBlank { "TV" }) }.take(3)
+  val detectedPackageFromLink =
+    remember(appLink) {
+      extractPackageIdFromInput(appLink)
+    }
   val normalizedPreviewLink =
     remember(appLink, packageName) {
       TvAppShortcuts.normalizeAppLink(appLink.ifBlank { packageName })
     }
   val previewShortcut =
-    remember(name, effectiveBadge, normalizedPreviewLink, packageName, selectedColor, selectedStyle) {
+    remember(name, effectiveBadge, normalizedPreviewLink, packageName, detectedPackageFromLink, selectedColor, selectedStyle) {
+      val effectivePkg = packageName.trim().ifBlank { detectedPackageFromLink }
       TvAppShortcut(
         id = editingShortcut?.id ?: "preview_custom",
         name = name.ifBlank { "Custom App" },
@@ -117,7 +122,7 @@ fun AddOrEditOttShortcutDialog(
         accentColor = selectedColor,
         isCustom = true,
         iconStyle = selectedStyle,
-        packageNames = listOfNotNull(packageName.trim().takeIf { it.isNotEmpty() }),
+        packageNames = listOfNotNull(effectivePkg.takeIf { it.isNotEmpty() }),
       )
     }
   val matchedBrandName =
@@ -315,20 +320,47 @@ fun AddOrEditOttShortcutDialog(
 
           OutlinedTextField(
             value = appLink,
-            onValueChange = { appLink = it },
+            onValueChange = { updatedLink ->
+              appLink = updatedLink
+              if (packageName.isBlank()) {
+                val extracted = extractPackageIdFromInput(updatedLink)
+                if (extracted.isNotEmpty()) {
+                  packageName = extracted
+                }
+              }
+            },
             label = { Text("App URL or Web Fallback") },
             placeholder = { Text("e.g. tubitv.com or https://tv.apple.com") },
             supportingText =
-              if (normalizedPreviewLink.isNotEmpty()) {
-                {
-                  Text(
-                    "Browser fallback: $normalizedPreviewLink",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
+              when {
+                detectedPackageFromLink.isNotEmpty() -> {
+                  {
+                    Text(
+                      "Native TV package detected: $detectedPackageFromLink",
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
                 }
-              } else {
-                null
+                matchedBrandName != null -> {
+                  {
+                    Text(
+                      "Auto-matched $matchedBrandName app + web fallback",
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+                normalizedPreviewLink.isNotEmpty() -> {
+                  {
+                    Text(
+                      "Browser fallback: $normalizedPreviewLink",
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+                else -> null
               },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("ott_link_input"),
@@ -538,6 +570,23 @@ private fun QuickAddOttChipRow(
         }
       }
     }
+  }
+}
+
+internal fun extractPackageIdFromInput(input: String): String {
+  val trimmed = input.trim()
+  if (trimmed.isEmpty()) return ""
+  if (TvAppShortcuts.isPackageIdentifier(trimmed)) return trimmed
+  val uri = runCatching { android.net.Uri.parse(trimmed) }.getOrNull() ?: return ""
+  val scheme = uri.scheme?.lowercase().orEmpty()
+  val host = uri.host?.lowercase()?.removePrefix("www.").orEmpty()
+  return when {
+    scheme == "market" -> uri.getQueryParameter("id")?.trim().orEmpty()
+    (scheme == "http" || scheme == "https") &&
+      host == "play.google.com" &&
+      uri.encodedPath?.contains("/store/apps/details") == true ->
+      uri.getQueryParameter("id")?.trim().orEmpty()
+    else -> ""
   }
 }
 

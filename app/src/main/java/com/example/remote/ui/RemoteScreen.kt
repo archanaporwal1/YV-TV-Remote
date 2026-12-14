@@ -52,8 +52,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TouchApp
@@ -372,6 +374,7 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
                 onConnectDiscoveredTv = { viewModel.connectToDiscoveredTv(it) },
                 onSaveDiscoveredTv = { discoveredToSave = it },
                 onRepairConnection = { viewModel.repairCurrentTarget() },
+                onRetryConnection = { viewModel.retryCurrentTarget() },
                 isDarkTheme = isDarkTheme,
                 onToggleDarkLight = toggleDarkLight,
                 onOpenLegalTopic = { activeLegalTopic = it },
@@ -383,6 +386,7 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
                 onOpenCustomizeUi = { viewModel.openCustomizeUiSheet(true) },
                 onOpenSettings = { viewModel.openSettingsSheet(true) },
                 onOpenOttApps = { viewModel.openOttAppsSheet(true) },
+                onOpenSearch = { viewModel.openSearchSheet(true) },
                 onOpenVoiceInput = triggerVoiceInputFlow,
                 onSwitchInputMode = { viewModel.setInputMode(it) },
                 onSendKey = { keyCode, cue -> viewModel.sendKey(keyCode, cue) },
@@ -578,6 +582,22 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
     )
   }
 
+  if (uiState.showSearchSheet) {
+    SmartSearchSheet(
+      draft = uiState.tvSearchDraft,
+      isTvKeyboardOpen = uiState.isTvKeyboardOpen,
+      activeTvAppLabel = uiState.activeTvAppLabel,
+      onDraftChange = { viewModel.onSearchDraftChanged(it) },
+      onPasteFromClipboard = { clipText -> viewModel.injectClipboardContentToTv(clipText) },
+      onSubmitSearch = { viewModel.submitTvSearch() },
+      onSendTvSearchKey = { viewModel.triggerGlobalTvSearch("") },
+      onGlobalSearchWithQuery = { viewModel.triggerGlobalTvSearch() },
+      onSearchInYouTube = { viewModel.searchInQuickTvApp("youtube") },
+      onSendTunnelKey = { keyCode -> viewModel.sendSearchTunnelKey(keyCode) },
+      onDismiss = { viewModel.openSearchSheet(false) },
+    )
+  }
+
   if (uiState.voiceState.showVoiceSheet) {
     VoiceCommandSheet(
       voiceState = uiState.voiceState,
@@ -612,6 +632,8 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
         speechController.stopListening()
         viewModel.onVoiceFinalResult(phrase)
       },
+      availableShortcuts = uiState.uiPreferences.enabledShortcuts(),
+      verifiedOnTvIds = uiState.verifiedOnTvShortcutIds,
     )
   }
 
@@ -636,6 +658,7 @@ fun RemoteControlScreen(
   onOpenCustomizeUi: () -> Unit,
   onOpenSettings: () -> Unit,
   onOpenOttApps: () -> Unit = {},
+  onOpenSearch: () -> Unit = {},
   onOpenVoiceInput: () -> Unit = {},
   onSwitchInputMode: (RemoteInputMode) -> Unit,
   onSendKey: (RemoteKeyCode, FeedbackCue) -> Unit,
@@ -816,6 +839,7 @@ fun RemoteControlScreen(
                 ModeAndAppsHeaderRow(
                   mode = uiState.inputMode,
                   narrowWidth = isNarrowWidth,
+                  isTvKeyboardOpen = uiState.isTvKeyboardOpen,
                   modifier =
                     Modifier.onSizeChanged { size ->
                       val h = with(density) { size.height.toDp() }.coerceIn(48.dp, 72.dp)
@@ -825,6 +849,7 @@ fun RemoteControlScreen(
                     },
                   onSwitch = onSwitchInputMode,
                   onOpenOttApps = onOpenOttApps,
+                  onOpenSearch = onOpenSearch,
                 )
                 if (uiState.inputMode == RemoteInputMode.DPAD) {
                   ClassicDPadPod(
@@ -918,6 +943,7 @@ fun RemoteControlScreen(
               ModeAndAppsHeaderRow(
                 mode = uiState.inputMode,
                 narrowWidth = isNarrowWidth,
+                isTvKeyboardOpen = uiState.isTvKeyboardOpen,
                 modifier =
                   Modifier.onSizeChanged { size ->
                     val h = with(density) { size.height.toDp() }.coerceIn(48.dp, 72.dp)
@@ -927,6 +953,7 @@ fun RemoteControlScreen(
                   },
                 onSwitch = onSwitchInputMode,
                 onOpenOttApps = onOpenOttApps,
+                onOpenSearch = onOpenSearch,
               )
 
               if (uiState.inputMode == RemoteInputMode.DPAD) {
@@ -1278,12 +1305,15 @@ private fun RemoteTopTelemetryBar(
 private fun ModeAndAppsHeaderRow(
   mode: RemoteInputMode,
   narrowWidth: Boolean = false,
+  isTvKeyboardOpen: Boolean = false,
   modifier: Modifier = Modifier,
   onSwitch: (RemoteInputMode) -> Unit,
   onOpenOttApps: () -> Unit,
+  onOpenSearch: () -> Unit,
 ) {
   BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-    val veryNarrow = narrowWidth || maxWidth < 330.dp
+    val veryNarrow = narrowWidth || maxWidth < 335.dp
+    val showAppsLabel = maxWidth >= 345.dp
     Row(
       modifier = Modifier.fillMaxWidth(),
       horizontalArrangement = Arrangement.SpaceBetween,
@@ -1295,36 +1325,63 @@ private fun ModeAndAppsHeaderRow(
         onSwitch = onSwitch,
       )
 
-      Spacer(Modifier.width(if (veryNarrow) 6.dp else 8.dp))
+      Spacer(Modifier.width(if (veryNarrow) 4.dp else 8.dp))
 
-      // On-demand OTT Apps Drawer Trigger (OTT apps shown only when requested)
-      TactileKeyButton(
-        onClick = onOpenOttApps,
-        contentDescription = "OTT Apps",
-        shape = RoundedCornerShape(999.dp),
-        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-        modifier = Modifier.height(48.dp).testTag("btn_open_ott_apps"),
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(if (veryNarrow) 6.dp else 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        Row(
-          modifier = Modifier.padding(horizontal = if (veryNarrow) 10.dp else 14.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(if (veryNarrow) 4.dp else 5.dp),
+        TactileKeyButton(
+          onClick = onOpenSearch,
+          contentDescription = "Search TV or Type Directly",
+          shape = RoundedCornerShape(999.dp),
+          containerColor =
+            if (isTvKeyboardOpen) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+            else MaterialTheme.colorScheme.surface,
+          borderColor =
+            if (isTvKeyboardOpen) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.outlineVariant,
+          modifier = Modifier.size(48.dp).testTag("btn_tv_search"),
         ) {
           Icon(
-            imageVector = Icons.Rounded.Apps,
-            contentDescription = "Open OTT Apps",
+            imageVector = if (isTvKeyboardOpen) Icons.Rounded.Keyboard else Icons.Rounded.Search,
+            contentDescription = if (isTvKeyboardOpen) "TV Keyboard Active" else "Search",
             tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(20.dp),
           )
-          Text(
-            text = "Apps",
-            style = if (veryNarrow) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary,
-            maxLines = 1,
-            softWrap = false,
-          )
+        }
+
+        // On-demand OTT Apps Drawer Trigger (OTT apps shown only when requested)
+        TactileKeyButton(
+          onClick = onOpenOttApps,
+          contentDescription = "OTT Apps",
+          shape = RoundedCornerShape(999.dp),
+          containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+          borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+          modifier = Modifier.height(48.dp).testTag("btn_open_ott_apps"),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = if (!showAppsLabel) 12.dp else if (veryNarrow) 10.dp else 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (veryNarrow) 4.dp else 5.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Apps,
+              contentDescription = "Open OTT Apps",
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(18.dp),
+            )
+            if (showAppsLabel) {
+              Text(
+                text = "Apps",
+                style = if (veryNarrow) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                softWrap = false,
+              )
+            }
+          }
         }
       }
     }

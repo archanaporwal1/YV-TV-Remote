@@ -134,8 +134,26 @@ class MainActivityLaunchTest {
     composeTestRule.onNodeWithTag("ott_apps_sheet").assertDoesNotExist()
     composeTestRule.onNodeWithTag("shortcut_youtube").assertDoesNotExist()
 
-    // Search, Type, and 123 Number Pad buttons are cleanly removed from the Remote UI
-    composeTestRule.onNodeWithTag("btn_tv_search").assertDoesNotExist()
+    // Native TV Search & Keyboard opens cleanly without displaying in-app lists or URL preview cards
+    composeTestRule.onNodeWithTag("btn_tv_search").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("tv_search_sheet").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("search_url_ready_card").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("search_smart_tv_section").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("tv_search_input").performTextInput("stranger")
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("tv_search_clear_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("tv_search_paste_chip").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("tv_search_global_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("tv_search_backspace_button").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("tv_search_space_button").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("tv_search_enter_button").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("search_sheet_close_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("tv_search_sheet").assertDoesNotExist()
+
+    // Unused legacy Type and 123 Number Pad buttons remain removed from the Remote UI
     composeTestRule.onNodeWithTag("btn_open_keyboard").assertDoesNotExist()
     composeTestRule.onNodeWithTag("btn_open_numpad").assertDoesNotExist()
 

@@ -10,8 +10,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -74,11 +72,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -444,14 +442,30 @@ fun TouchpadSurfacePod(
   targetHeight: Dp = Dp.Unspecified,
 ) {
   val thresholdPx = with(LocalDensity.current) { 42.dp.toPx() }
-  var lastGestureLabel by remember { mutableStateOf("Tap OK • Double-Tap Back • Swipe Nav") }
+  val currentOnKey by rememberUpdatedState(onKey)
+  val currentOnKeyHoldStart by rememberUpdatedState(onKeyHoldStart)
+  val currentOnKeyHoldEnd by rememberUpdatedState(onKeyHoldEnd)
+
+  var lastGestureLabel by remember { mutableStateOf("Tap OK • Hold Menu • 2x Back • Swipe") }
   var isFingerDown by remember { mutableStateOf(false) }
+  var isHoldingOk by remember { mutableStateOf(false) }
   var activeFingerOffset by remember { mutableStateOf<Offset?>(null) }
   var lastFingerOffset by remember { mutableStateOf<Offset?>(null) }
+  var activeHold by remember { mutableStateOf(false) }
   val primaryCyan = MaterialTheme.colorScheme.primary
   val padHeight =
     if (targetHeight.isSpecified) targetHeight.coerceIn(140.dp, 310.dp)
     else if (compact) 212.dp else 248.dp
+
+  DisposableEffect(Unit) {
+    onDispose {
+      if (activeHold) {
+        activeHold = false
+        isHoldingOk = false
+        currentOnKeyHoldEnd(RemoteKeyCode.KEYCODE_DPAD_CENTER)
+      }
+    }
+  }
 
   val haloStrength by
     animateFloatAsState(
@@ -462,8 +476,11 @@ fun TouchpadSurfacePod(
   val borderColor by
     animateColorAsState(
       targetValue =
-        if (isFingerDown) primaryCyan.copy(alpha = 0.85f)
-        else primaryCyan.copy(alpha = 0.42f),
+        when {
+          isHoldingOk -> primaryCyan
+          isFingerDown -> primaryCyan.copy(alpha = 0.85f)
+          else -> primaryCyan.copy(alpha = 0.42f)
+        },
       animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
       label = "touchpad_border_color",
     )
@@ -471,75 +488,158 @@ fun TouchpadSurfacePod(
   Surface(
     shape = RoundedCornerShape(28.dp),
     color = MaterialTheme.colorScheme.surface,
-    border = BorderStroke(1.5.dp, borderColor),
+    border = BorderStroke(if (isHoldingOk) 2.dp else 1.5.dp, borderColor),
     modifier =
       modifier
         .fillMaxWidth()
         .height(padHeight)
         .testTag("touchpad_surface")
-        .pointerInput(Unit) {
-          awaitPointerEventScope {
-            while (true) {
-              val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-              val pressedChange = event.changes.firstOrNull { it.pressed }
-              if (pressedChange != null) {
-                isFingerDown = true
-                activeFingerOffset = pressedChange.position
-                lastFingerOffset = pressedChange.position
-              } else {
+        .semantics {
+          onClick(label = "Select OK") {
+            lastGestureLabel = "OK Selected"
+            currentOnKey(RemoteKeyCode.KEYCODE_DPAD_CENTER, FeedbackCue.CONFIRM_CHIME)
+            true
+          }
+        }
+        .pointerInput(thresholdPx) {
+          val touchSlop = viewConfiguration.touchSlop
+          val holdTimeoutMs = viewConfiguration.longPressTimeoutMillis.coerceIn(280L, 460L)
+          val doubleTapTimeoutMs = viewConfiguration.doubleTapTimeoutMillis.coerceIn(180L, 260L)
+          awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            isFingerDown = true
+            activeFingerOffset = down.position
+            lastFingerOffset = down.position
+
+            var dragAccum = Offset.Zero
+            var totalDragDistance = 0f
+            var didSwipe = false
+            var isDragging = false
+            var releasedUp = false
+            var cancelled = false
+
+            fun consumeSwipeSteps(delta: Offset) {
+              dragAccum += delta
+              while (abs(dragAccum.x) >= thresholdPx || abs(dragAccum.y) >= thresholdPx) {
+                if (abs(dragAccum.x) >= abs(dragAccum.y) && abs(dragAccum.x) >= thresholdPx) {
+                  if (dragAccum.x > 0f) {
+                    lastGestureLabel = "Swipe →"
+                    currentOnKey(RemoteKeyCode.KEYCODE_DPAD_RIGHT, FeedbackCue.NAV_TICK)
+                    dragAccum = dragAccum.copy(x = dragAccum.x - thresholdPx, y = 0f)
+                  } else {
+                    lastGestureLabel = "Swipe ←"
+                    currentOnKey(RemoteKeyCode.KEYCODE_DPAD_LEFT, FeedbackCue.NAV_TICK)
+                    dragAccum = dragAccum.copy(x = dragAccum.x + thresholdPx, y = 0f)
+                  }
+                  didSwipe = true
+                } else if (abs(dragAccum.y) >= thresholdPx) {
+                  if (dragAccum.y > 0f) {
+                    lastGestureLabel = "Swipe ↓"
+                    currentOnKey(RemoteKeyCode.KEYCODE_DPAD_DOWN, FeedbackCue.NAV_TICK)
+                    dragAccum = dragAccum.copy(x = 0f, y = dragAccum.y - thresholdPx)
+                  } else {
+                    lastGestureLabel = "Swipe ↑"
+                    currentOnKey(RemoteKeyCode.KEYCODE_DPAD_UP, FeedbackCue.NAV_TICK)
+                    dragAccum = dragAccum.copy(x = 0f, y = dragAccum.y + thresholdPx)
+                  }
+                  didSwipe = true
+                } else {
+                  break
+                }
+              }
+            }
+
+            try {
+              val holdWindowCompleted =
+                withTimeoutOrNull(holdTimeoutMs) {
+                  while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                    if (change == null) {
+                      cancelled = true
+                      return@withTimeoutOrNull false
+                    }
+                    if (!change.pressed) {
+                      releasedUp = true
+                      return@withTimeoutOrNull false
+                    }
+                    val delta = change.position - change.previousPosition
+                    activeFingerOffset = change.position
+                    lastFingerOffset = change.position
+                    totalDragDistance += delta.getDistance()
+                    if (totalDragDistance > touchSlop) {
+                      isDragging = true
+                      change.consume()
+                      consumeSwipeSteps(delta)
+                      return@withTimeoutOrNull false
+                    }
+                  }
+                  @Suppress("UNREACHABLE_CODE")
+                  false
+                } ?: true
+
+              if (isDragging) {
+                while (true) {
+                  val event = awaitPointerEvent()
+                  val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                  if (change == null || !change.pressed) break
+                  val delta = change.position - change.previousPosition
+                  activeFingerOffset = change.position
+                  lastFingerOffset = change.position
+                  change.consume()
+                  consumeSwipeSteps(delta)
+                }
+              } else if (holdWindowCompleted && !releasedUp && !cancelled) {
+                activeHold = true
+                isHoldingOk = true
+                lastGestureLabel = "Holding OK…"
+                currentOnKeyHoldStart(RemoteKeyCode.KEYCODE_DPAD_CENTER, FeedbackCue.CONFIRM_CHIME)
+                while (true) {
+                  val event = awaitPointerEvent()
+                  val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                  if (change == null || !change.pressed) break
+                  activeFingerOffset = change.position
+                  lastFingerOffset = change.position
+                  change.consume()
+                }
+                if (activeHold) {
+                  activeHold = false
+                  isHoldingOk = false
+                  lastGestureLabel = "OK Released"
+                  currentOnKeyHoldEnd(RemoteKeyCode.KEYCODE_DPAD_CENTER)
+                }
+              } else if (releasedUp && !didSwipe && !cancelled) {
                 isFingerDown = false
                 activeFingerOffset = null
+                val secondDown =
+                  withTimeoutOrNull(doubleTapTimeoutMs) {
+                    awaitFirstDown(requireUnconsumed = false)
+                  }
+                if (secondDown != null) {
+                  isFingerDown = true
+                  activeFingerOffset = secondDown.position
+                  lastFingerOffset = secondDown.position
+                  val secondUp = waitForUpOrCancellation()
+                  if (secondUp != null) {
+                    secondUp.consume()
+                    lastGestureLabel = "Back"
+                    currentOnKey(RemoteKeyCode.KEYCODE_BACK, FeedbackCue.BACK_HOME)
+                  }
+                } else {
+                  lastGestureLabel = "OK Selected"
+                  currentOnKey(RemoteKeyCode.KEYCODE_DPAD_CENTER, FeedbackCue.CONFIRM_CHIME)
+                }
+              }
+            } finally {
+              isFingerDown = false
+              activeFingerOffset = null
+              if (activeHold) {
+                activeHold = false
+                isHoldingOk = false
+                currentOnKeyHoldEnd(RemoteKeyCode.KEYCODE_DPAD_CENTER)
               }
             }
           }
-        }
-        .pointerInput(Unit) {
-          detectTapGestures(
-            onTap = {
-              lastGestureLabel = "OK Selected"
-              onKey(RemoteKeyCode.KEYCODE_DPAD_CENTER, FeedbackCue.CONFIRM_CHIME)
-            },
-            onDoubleTap = {
-              lastGestureLabel = "Back"
-              onKey(RemoteKeyCode.KEYCODE_BACK, FeedbackCue.BACK_HOME)
-            },
-            onLongPress = {
-              lastGestureLabel = "Context / Hold OK"
-              onKeyHoldStart(RemoteKeyCode.KEYCODE_DPAD_CENTER, FeedbackCue.CONFIRM_CHIME)
-              onKeyHoldEnd(RemoteKeyCode.KEYCODE_DPAD_CENTER)
-            },
-          )
-        }
-        .pointerInput(thresholdPx) {
-          var accum = Offset.Zero
-          detectDragGestures(
-            onDragStart = { accum = Offset.Zero },
-            onDragEnd = { accum = Offset.Zero },
-            onDragCancel = { accum = Offset.Zero },
-            onDrag = { change, dragAmount ->
-              change.consume()
-              accum += dragAmount
-              if (abs(accum.x) > abs(accum.y) && abs(accum.x) >= thresholdPx) {
-                if (accum.x > 0) {
-                  lastGestureLabel = "Swipe →"
-                  onKey(RemoteKeyCode.KEYCODE_DPAD_RIGHT, FeedbackCue.NAV_TICK)
-                } else {
-                  lastGestureLabel = "Swipe ←"
-                  onKey(RemoteKeyCode.KEYCODE_DPAD_LEFT, FeedbackCue.NAV_TICK)
-                }
-                accum = Offset.Zero
-              } else if (abs(accum.y) >= thresholdPx) {
-                if (accum.y > 0) {
-                  lastGestureLabel = "Swipe ↓"
-                  onKey(RemoteKeyCode.KEYCODE_DPAD_DOWN, FeedbackCue.NAV_TICK)
-                } else {
-                  lastGestureLabel = "Swipe ↑"
-                  onKey(RemoteKeyCode.KEYCODE_DPAD_UP, FeedbackCue.NAV_TICK)
-                }
-                accum = Offset.Zero
-              }
-            },
-          )
         },
   ) {
     Box(
@@ -562,7 +662,7 @@ fun TouchpadSurfacePod(
                   Brush.radialGradient(
                     colors =
                       listOf(
-                        primaryCyan.copy(alpha = 0.28f * haloStrength),
+                        primaryCyan.copy(alpha = (if (isHoldingOk) 0.36f else 0.28f) * haloStrength),
                         primaryCyan.copy(alpha = 0.08f * haloStrength),
                         Color.Transparent,
                       ),
@@ -592,6 +692,9 @@ fun TouchpadSurfacePod(
           color =
             if (isFingerDown) MaterialTheme.colorScheme.onSurface
             else MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.padding(horizontal = 16.dp).testTag("touchpad_gesture_label"),
         )
       }
     }
@@ -823,37 +926,77 @@ fun VolumeAndChannelPod(
           )
         }
 
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
-          modifier = Modifier.padding(vertical = 2.dp),
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(3.dp),
+          modifier =
+            Modifier
+              .padding(vertical = 2.dp)
+              .semantics(mergeDescendants = true) {
+                contentDescription =
+                  when {
+                    volumeState.isMuted -> "TV Volume Muted"
+                    volumeState.isAvailable -> "TV Volume ${volumeState.level} of ${volumeState.max}"
+                    else -> "TV Volume"
+                  }
+              }
+              .testTag("volume_telemetry_label"),
         ) {
-          Icon(
-            imageVector =
-              if (volumeState.isMuted) Icons.AutoMirrored.Rounded.VolumeOff
-              else Icons.AutoMirrored.Rounded.VolumeUp,
-            contentDescription = null,
-            tint =
-              if (volumeState.isMuted) MaterialTheme.colorScheme.error
-              else MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(14.dp),
-          )
-          val volLabel =
-            when {
-              volumeState.isMuted -> "MUTED"
-              volumeState.isAvailable -> "VOL ${volumeState.level}"
-              else -> "VOL"
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Icon(
+              imageVector =
+                if (volumeState.isMuted) Icons.AutoMirrored.Rounded.VolumeOff
+                else Icons.AutoMirrored.Rounded.VolumeUp,
+              contentDescription = null,
+              tint =
+                if (volumeState.isMuted) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(14.dp),
+            )
+            val volLabel =
+              when {
+                volumeState.isMuted -> "MUTED"
+                volumeState.isAvailable -> "VOL ${volumeState.level}"
+                else -> "VOL"
+              }
+            Text(
+              text = volLabel,
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Bold,
+              color =
+                if (volumeState.isMuted) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              softWrap = false,
+            )
+          }
+          if (volumeState.isAvailable && volumeState.max > 0) {
+            val fraction =
+              if (volumeState.isMuted) 0f
+              else (volumeState.level.toFloat() / volumeState.max.toFloat()).coerceIn(0f, 1f)
+            Box(
+              modifier =
+                Modifier
+                  .size(width = 44.dp, height = 3.dp)
+                  .clip(RoundedCornerShape(2.dp))
+                  .background(MaterialTheme.colorScheme.outlineVariant),
+            ) {
+              Box(
+                modifier =
+                  Modifier
+                    .fillMaxWidth(fraction)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(
+                      if (volumeState.isMuted) MaterialTheme.colorScheme.error
+                      else MaterialTheme.colorScheme.primary
+                    ),
+              )
             }
-          Text(
-            text = volLabel,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color =
-              if (volumeState.isMuted) MaterialTheme.colorScheme.error
-              else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            softWrap = false,
-          )
+          }
         }
 
         Box(

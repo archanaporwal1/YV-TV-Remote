@@ -136,6 +136,9 @@ data class RemoteUiState(
   val showSettingsSheet: Boolean = false,
   val showCustomizeUiSheet: Boolean = false,
   val showOttAppsSheet: Boolean = false,
+  val showSearchSheet: Boolean = false,
+  val isTvKeyboardOpen: Boolean = false,
+  val tvSearchDraft: String = "",
   val activeTvAppLabel: String = "",
   val tvVolumeState: TvVolumeState = TvVolumeState(),
   val voiceState: VoiceInputUiState = VoiceInputUiState(),
@@ -185,6 +188,11 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   private var discoveryBurstJob: Job? = null
   private var wifiPresenceMonitorJob: Job? = null
   private var ottLaunchJob: Job? = null
+  private var liveSearchSyncJob: Job? = null
+  private val searchSyncMutex = Mutex()
+  @Volatile private var liveSearchOpenedAtMs: Long = 0L
+  @Volatile private var latestDesiredSearchDraft: String = ""
+  @Volatile private var liveKeycodeInjectedDraft: String = ""
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
   private var hasSeenInitialNetworkCallback = false
   private var sawWifiLost = false
@@ -214,6 +222,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     observeConnectionLatency()
     observeActiveTvAppLabel()
     observeTvVolumeState()
+    observeTvKeyboardState()
     observeDetectedTvApps()
     registerNetworkCallback()
     probeSavedTvsReachability()
@@ -253,6 +262,26 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     viewModelScope.launch(safeCoroutineHandler) {
       remoteClient.volumeState.collect { volume ->
         _uiState.update { it.copy(tvVolumeState = volume) }
+      }
+    }
+  }
+
+  private fun observeTvKeyboardState() {
+    viewModelScope.launch(safeCoroutineHandler) {
+      var wasOpen = false
+      remoteClient.isTvKeyboardOpen.collect { open ->
+        _uiState.update { it.copy(isTvKeyboardOpen = open) }
+        val state = _uiState.value
+        if (
+          !wasOpen &&
+          open &&
+          state.showSearchSheet &&
+          latestDesiredSearchDraft.isNotEmpty() &&
+          remoteClient.tvImeFieldText.value != latestDesiredSearchDraft
+        ) {
+          enqueueLiveSearchSync()
+        }
+        wasOpen = open
       }
     }
   }
@@ -908,6 +937,8 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   private fun refreshOnlineSavedTvIds(discovered: List<DiscoveredTv> = _uiState.value.discoveredTvs) {
     val state = _uiState.value
     val connectedIp = (state.connectionStatus as? ConnectionStatus.Connected)?.ipAddress
+    val erroredIp = (state.connectionStatus as? ConnectionStatus.Error)?.targetIp
+    val validSavedIds = state.savedConnections.map { it.id }.toSet()
     val discoveredIps = discovered.map { it.ipAddress }.toSet()
     val discoveredNames = discovered.map { it.displayName.lowercase() }.toSet()
     val onlineIds =
@@ -919,8 +950,16 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         }
         .map { it.id }
         .toSet()
+    val erroredIds =
+      if (erroredIp != null && erroredIp !in discoveredIps && !remoteClient.isConnectionHealthy()) {
+        state.savedConnections.filter { it.ipAddress == erroredIp }.map { it.id }.toSet()
+      } else {
+        emptySet()
+      }
     _uiState.update { current ->
-      current.copy(onlineSavedTvIds = current.onlineSavedTvIds + onlineIds)
+      current.copy(
+        onlineSavedTvIds = ((current.onlineSavedTvIds intersect validSavedIds) - erroredIds) + onlineIds
+      )
     }
   }
 
@@ -1364,20 +1403,37 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun retryCurrentTarget() {
-    val err = _uiState.value.connectionStatus as? ConnectionStatus.Error
-    val target =
+    val state = _uiState.value
+    val err = state.connectionStatus as? ConnectionStatus.Error
+    val base = lastActiveTarget ?: pendingTarget ?: resolveLastSavedTarget(state)
+    val rawTarget =
       if (err?.targetIp != null) {
-        PendingConnectionTarget(
-          ipAddress = err.targetIp,
-          controlPort = err.targetPort,
-          deviceName = err.targetName ?: err.targetIp,
-          customName = err.targetName ?: err.targetIp,
-          profileId = _uiState.value.activeProfileId,
-        )
+        val matchingBase =
+          base?.takeIf { it.ipAddress == err.targetIp && it.controlPort == err.targetPort }
+            ?: state.savedConnections
+              .firstOrNull { it.ipAddress == err.targetIp && it.port == err.targetPort }
+              ?.let { saved ->
+                PendingConnectionTarget(
+                  ipAddress = saved.ipAddress,
+                  controlPort = saved.port,
+                  deviceName = saved.deviceName,
+                  customName = saved.customName,
+                  profileId = saved.profileId,
+                )
+              }
+        matchingBase
+          ?: PendingConnectionTarget(
+            ipAddress = err.targetIp,
+            controlPort = err.targetPort,
+            deviceName = base?.deviceName ?: err.targetName ?: err.targetIp,
+            customName = base?.customName ?: err.targetName ?: err.targetIp,
+            profileId = base?.profileId ?: state.activeProfileId,
+          )
       } else {
-        lastActiveTarget ?: pendingTarget ?: resolveLastSavedTarget(_uiState.value)
+        base
       } ?: return
-    connectWithAutoPair(target, keepCurrentScreen = !_uiState.value.showConnectionHub)
+    val target = resolveFresherTarget(rawTarget) ?: rawTarget
+    connectWithAutoPair(target, keepCurrentScreen = !state.showConnectionHub)
   }
 
   fun repairCurrentTarget() {
@@ -1650,6 +1706,317 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update { it.copy(showOttAppsSheet = show) }
   }
 
+  fun openSearchSheet(show: Boolean) {
+    feedbackManager.trigger(FeedbackCue.NAV_TICK, _uiState.value.settings)
+    liveSearchSyncJob?.cancel()
+    latestDesiredSearchDraft = ""
+    liveKeycodeInjectedDraft = ""
+    if (show) {
+      liveSearchOpenedAtMs = System.currentTimeMillis()
+      _uiState.update { it.copy(showSearchSheet = true, tvSearchDraft = "") }
+    } else {
+      _uiState.update { it.copy(showSearchSheet = false, tvSearchDraft = "") }
+    }
+  }
+
+  fun onSearchDraftChanged(newDraft: String) {
+    val previousDraft = _uiState.value.tvSearchDraft
+    if (newDraft.contains('\n')) {
+      val cleaned = newDraft.replace("\n", "")
+      _uiState.update { it.copy(tvSearchDraft = cleaned) }
+      submitTvSearch(cleaned)
+      return
+    }
+
+    // If user pasted a URL directly into the input via system keyboard menu,
+    // inject/open it directly on TV immediately instead of showing the URL in our app.
+    val burstDelta = newDraft.length - previousDraft.length
+    val trimmedNew = newDraft.trim()
+    if (burstDelta >= 6 && TvAppShortcuts.extractFirstUrlOrLink(trimmedNew) != null) {
+      injectClipboardContentToTv(trimmedNew, closeSheet = true)
+      return
+    }
+
+    latestDesiredSearchDraft = newDraft
+    _uiState.update { it.copy(tvSearchDraft = newDraft) }
+    enqueueLiveSearchSync()
+  }
+
+  private fun enqueueLiveSearchSync() {
+    if (liveSearchSyncJob?.isActive == true) return
+    liveSearchSyncJob =
+      viewModelScope.launch(safeCoroutineHandler) {
+        searchSyncMutex.withLock {
+          while (
+            _uiState.value.showSearchSheet &&
+            (liveKeycodeInjectedDraft != latestDesiredSearchDraft ||
+              (remoteClient.isTvKeyboardOpen.value &&
+                remoteClient.tvImeFieldText.value != latestDesiredSearchDraft))
+          ) {
+            val target = latestDesiredSearchDraft
+            val ok =
+              sendWithAutoRecovery {
+                if (remoteClient.isTvKeyboardOpen.value) {
+                  val imeOk = remoteClient.syncLiveTextInput(target)
+                  if (imeOk) {
+                    liveKeycodeInjectedDraft = target
+                  }
+                  imeOk
+                } else {
+                  val keyOk = remoteClient.injectDeltaKeycodes(liveKeycodeInjectedDraft, target)
+                  if (keyOk) {
+                    liveKeycodeInjectedDraft = target
+                  }
+                  keyOk
+                }
+              }
+            if (!ok) break
+          }
+        }
+      }
+  }
+
+  fun injectClipboardContentToTv(rawClipboardText: String, closeSheet: Boolean = true) {
+    val clean = rawClipboardText.trim()
+    if (clean.isEmpty()) return
+    liveSearchSyncJob?.cancel()
+    latestDesiredSearchDraft = ""
+    liveKeycodeInjectedDraft = ""
+    feedbackManager.trigger(FeedbackCue.CONFIRM_CHIME, _uiState.value.settings)
+    _uiState.update {
+      it.copy(
+        tvSearchDraft = "",
+        showSearchSheet = if (closeSheet) false else it.showSearchSheet,
+      )
+    }
+
+    val extractedUrl = TvAppShortcuts.extractFirstUrlOrLink(clean)
+    viewModelScope.launch(safeCoroutineHandler) {
+      if (extractedUrl != null) {
+        var linkOpened: Boolean? = null
+        val sent =
+          sendWithAutoRecovery(userInitiated = true) {
+            val outcome = injectUrlOnTvInternal(extractedUrl)
+            linkOpened = outcome
+            outcome != null
+          }
+        _uiState.update {
+          it.copy(
+            statusBannerMessage =
+              when {
+                !sent -> "Connect to your TV to send links on screen."
+                linkOpened == false -> "Couldn't open link — TV has no browser or matching app."
+                else -> "Sent link to TV"
+              },
+          )
+        }
+      } else {
+        val sent = injectTextDirectToTvInternal(clean, submitEnter = true)
+        _uiState.update {
+          it.copy(
+            statusBannerMessage =
+              if (sent) "Sent text to TV"
+              else "Connect to your TV to type text on screen.",
+          )
+        }
+      }
+    }
+  }
+
+  fun submitTvSearch(rawDraft: String = _uiState.value.tvSearchDraft) {
+    val clean = rawDraft.trim()
+    val extractedUrl = TvAppShortcuts.extractFirstUrlOrLink(clean)
+    if (extractedUrl != null) {
+      injectClipboardContentToTv(extractedUrl, closeSheet = true)
+      return
+    }
+
+    feedbackManager.trigger(FeedbackCue.CONFIRM_CHIME, _uiState.value.settings)
+    latestDesiredSearchDraft = ""
+    val alreadyTypedViaKeycodes = liveKeycodeInjectedDraft.trim() == clean
+    liveKeycodeInjectedDraft = ""
+    _uiState.update { it.copy(showSearchSheet = false, tvSearchDraft = "") }
+
+    if (clean.isEmpty()) {
+      val key =
+        if (remoteClient.isTvKeyboardOpen.value) RemoteKeyCode.KEYCODE_ENTER
+        else RemoteKeyCode.KEYCODE_SEARCH
+      sendKey(key, FeedbackCue.NAV_TICK)
+      return
+    }
+
+    viewModelScope.launch(safeCoroutineHandler) {
+      liveSearchSyncJob?.join()
+      val ready =
+        searchSyncMutex.withLock {
+          sendWithAutoRecovery(userInitiated = true) {
+            when {
+              remoteClient.isTvKeyboardOpen.value && remoteClient.tvImeFieldText.value.trim() == clean ->
+                remoteClient.sendKey(RemoteKeyCode.KEYCODE_ENTER, RemoteDirection.SHORT)
+              remoteClient.isTvKeyboardOpen.value ->
+                remoteClient.sendTextInput(clean, submitEnter = true)
+              alreadyTypedViaKeycodes ->
+                remoteClient.sendKey(RemoteKeyCode.KEYCODE_ENTER, RemoteDirection.SHORT)
+              else ->
+                injectTextDirectToTvInternalWithoutRecovery(clean, submitEnter = true)
+            }
+          }
+        }
+      _uiState.update {
+        it.copy(
+          statusBannerMessage =
+            if (ready) "Searching on TV..."
+            else "Connect to your TV to search on screen.",
+        )
+      }
+    }
+  }
+
+  fun sendTvText(rawText: String, submitEnter: Boolean = true) {
+    val clean = rawText.trim()
+    if (clean.isEmpty()) return
+    liveSearchSyncJob?.cancel()
+    latestDesiredSearchDraft = ""
+    liveKeycodeInjectedDraft = ""
+    feedbackManager.trigger(FeedbackCue.NAV_TICK, _uiState.value.settings)
+    _uiState.update { it.copy(showSearchSheet = false, tvSearchDraft = "") }
+    viewModelScope.launch(safeCoroutineHandler) {
+      val sent = sendWithAutoRecovery { remoteClient.sendTextInput(clean, submitEnter) }
+      _uiState.update {
+        it.copy(
+          statusBannerMessage =
+            if (sent) "Sent text to TV"
+            else "Connect to your TV to type text on screen.",
+        )
+      }
+    }
+  }
+
+  fun sendSearchTunnelKey(keyCode: RemoteKeyCode) {
+    sendKey(keyCode, FeedbackCue.NAV_TICK)
+  }
+
+  fun triggerGlobalTvSearch(rawQuery: String = _uiState.value.tvSearchDraft) {
+    val clean = rawQuery.trim()
+    val detectedUrl = TvAppShortcuts.extractFirstUrlOrLink(clean)
+    if (detectedUrl != null) {
+      injectClipboardContentToTv(detectedUrl, closeSheet = true)
+      return
+    }
+    liveSearchSyncJob?.cancel()
+    latestDesiredSearchDraft = ""
+    liveKeycodeInjectedDraft = ""
+    feedbackManager.trigger(FeedbackCue.CONFIRM_CHIME, _uiState.value.settings)
+    _uiState.update { it.copy(showSearchSheet = false, tvSearchDraft = "") }
+    if (clean.isEmpty()) {
+      sendKey(RemoteKeyCode.KEYCODE_SEARCH, FeedbackCue.NAV_TICK)
+      return
+    }
+    viewModelScope.launch(safeCoroutineHandler) {
+      val ready =
+        searchSyncMutex.withLock {
+          sendWithAutoRecovery(userInitiated = true) {
+            val opened = remoteClient.sendKey(RemoteKeyCode.KEYCODE_SEARCH, RemoteDirection.SHORT)
+            if (!opened) return@sendWithAutoRecovery false
+            withTimeoutOrNull(650L) {
+              remoteClient.isTvKeyboardOpen.first { it }
+            }
+            remoteClient.sendDirectImeOrKeycodeText(clean, submitEnter = true)
+          }
+        }
+      _uiState.update {
+        it.copy(
+          statusBannerMessage =
+            if (ready) "Searching on TV..."
+            else "Connect to your TV to search on screen.",
+        )
+      }
+    }
+  }
+
+  fun searchInQuickTvApp(shortcutId: String, rawQuery: String = _uiState.value.tvSearchDraft) {
+    val clean = rawQuery.trim()
+    if (clean.isEmpty()) return
+    val detectedUrl = TvAppShortcuts.extractFirstUrlOrLink(clean)
+    if (detectedUrl != null) {
+      injectClipboardContentToTv(detectedUrl, closeSheet = true)
+      return
+    }
+    val shortcut =
+      _uiState.value.uiPreferences.enabledShortcuts().firstOrNull { it.id == shortcutId }
+        ?: TvAppShortcuts.findMetadataPreset(shortcutId)
+        ?: return
+    liveSearchSyncJob?.cancel()
+    latestDesiredSearchDraft = ""
+    liveKeycodeInjectedDraft = ""
+    feedbackManager.trigger(FeedbackCue.CONFIRM_CHIME, _uiState.value.settings)
+    _uiState.update { it.copy(showSearchSheet = false, tvSearchDraft = "") }
+    viewModelScope.launch(safeCoroutineHandler) {
+      val detectedPackages = findDetectedPackagesForShortcut(shortcut)
+      val plan = TvAppShortcuts.buildSearchLaunchPlan(shortcut, clean, detectedPackages)
+      if (plan == null) {
+        triggerGlobalTvSearch(clean)
+        return@launch
+      }
+      var outcome = remoteClient.launchAppWithPlan(plan)
+      if (
+        outcome == OttLaunchOutcome.FAILED &&
+        !remoteClient.isConnectionHealthy() &&
+        _uiState.value.connectionStatus !is ConnectionStatus.Pairing &&
+        ensureConnectedForCommand(forceReconnect = true, userInitiated = true)
+      ) {
+        outcome = remoteClient.launchAppWithPlan(plan)
+      }
+      _uiState.update {
+        it.copy(
+          statusBannerMessage =
+            when (outcome) {
+              OttLaunchOutcome.LAUNCHED_NATIVE_APP -> "Searching ${shortcut.name} on TV..."
+              OttLaunchOutcome.OPENED_IN_BROWSER -> "Opening ${shortcut.name} search in TV browser..."
+              OttLaunchOutcome.FAILED ->
+                if (remoteClient.isConnectionHealthy()) "Couldn't open ${shortcut.name} search on TV."
+                else "Connect to your TV to search in ${shortcut.name}."
+            },
+        )
+      }
+    }
+  }
+
+  fun searchOnGlobalTv(rawQuery: String) {
+    triggerGlobalTvSearch(rawQuery)
+  }
+
+  private suspend fun injectTextDirectToTvInternal(text: String, submitEnter: Boolean): Boolean =
+    sendWithAutoRecovery(userInitiated = true) {
+      injectTextDirectToTvInternalWithoutRecovery(text, submitEnter)
+    }
+
+  private suspend fun injectTextDirectToTvInternalWithoutRecovery(
+    text: String,
+    submitEnter: Boolean,
+  ): Boolean = remoteClient.sendDirectImeOrKeycodeText(text, submitEnter = submitEnter)
+
+  private suspend fun injectUrlOnTvInternal(normalizedUrl: String): Boolean? {
+    val verified = remoteClient.launchAppVerified(normalizedUrl)
+    if (verified == null) return null
+    if (verified) return true
+
+    val brandKey = OttBrandResolver.resolveBrandKey(appLink = normalizedUrl)
+    val brandShortcut = brandKey?.let { TvAppShortcuts.findMetadataPreset(it) }
+    val detectedPackages =
+      if (brandShortcut != null) findDetectedPackagesForShortcut(brandShortcut) else emptyList()
+    val plan = TvAppShortcuts.buildUrlInjectionPlan(normalizedUrl, detectedPackages)
+    if (plan.nativeCandidates.isNotEmpty() || (plan.browserFallback != null && plan.browserFallback != normalizedUrl)) {
+      val outcome = remoteClient.launchAppWithPlan(plan)
+      if (outcome != OttLaunchOutcome.FAILED) return true
+      if (!remoteClient.isConnectionHealthy()) return null
+    }
+    if (remoteClient.isTvKeyboardOpen.value) {
+      return remoteClient.sendTextInput(normalizedUrl, submitEnter = true)
+    }
+    return false
+  }
+
   fun handleHardwareVolumeKey(isVolumeUp: Boolean): Boolean {
     val state = _uiState.value
     if (!state.settings.hardwareVolumeKeysEnabled) return false
@@ -1659,6 +2026,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       state.showSettingsSheet ||
       state.showCustomizeUiSheet ||
       state.showOttAppsSheet ||
+      state.showSearchSheet ||
       state.voiceState.showVoiceSheet
     ) {
       return false
@@ -1685,7 +2053,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       var launchAccepted: Boolean? = null
       val sent =
         sendWithAutoRecovery(userInitiated = true) {
-          val verified = remoteClient.launchAppVerified(normalized)
+          val verified = injectUrlOnTvInternal(normalized)
           launchAccepted = verified
           verified != null
         }
@@ -1705,11 +2073,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   fun handleIncomingShareText(sharedText: String) {
     val clean = sharedText.trim()
     if (clean.isEmpty()) return
-    val extractedUrl =
-      Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE)
-        .find(clean)
-        ?.value
-        ?.trimEnd('.', ',', ';', ')')
+    val extractedUrl = TvAppShortcuts.extractFirstUrlOrLink(clean)
 
     if (extractedUrl == null) {
       _uiState.update {
@@ -1853,8 +2217,16 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
           sendKey(parsed.keyCode, parsed.cue)
           parsed.label
         }
+        is ParsedVoiceCommand.SendKeySequence -> {
+          sendKeySequence(parsed.keys, parsed.cue)
+          parsed.label
+        }
         is ParsedVoiceCommand.OpenOttApp -> {
           launchShortcut(parsed.shortcut)
+          parsed.label
+        }
+        is ParsedVoiceCommand.SearchTv -> {
+          searchOnGlobalTv(parsed.query)
           parsed.label
         }
       }
@@ -1889,6 +2261,36 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     viewModelScope.launch(safeCoroutineHandler) {
       val sent = sendWithAutoRecovery { remoteClient.sendKey(keyCode, direction) }
       if (!sent && _uiState.value.connectionStatus !is ConnectionStatus.Connected && !isReconnectingSilently()) {
+        _uiState.update {
+          it.copy(
+            statusBannerMessage =
+              if (autoReconnectPaused) "Auto-retry paused after repeated drops. Tap Re-pair TV or Retry."
+              else "Not connected to a TV. Connect or pair a device first."
+          )
+        }
+      }
+    }
+  }
+
+  fun sendKeySequence(
+    keys: List<RemoteKeyCode>,
+    cue: FeedbackCue = FeedbackCue.NAV_TICK,
+  ) {
+    if (keys.isEmpty()) return
+    feedbackManager.trigger(cue, _uiState.value.settings)
+    viewModelScope.launch(safeCoroutineHandler) {
+      var anyFailed = false
+      keys.forEachIndexed { index, key ->
+        val sent = sendWithAutoRecovery { remoteClient.sendKey(key, RemoteDirection.SHORT) }
+        if (!sent) {
+          anyFailed = true
+          return@forEachIndexed
+        }
+        if (index < keys.lastIndex) {
+          delay(60L)
+        }
+      }
+      if (anyFailed && _uiState.value.connectionStatus !is ConnectionStatus.Connected && !isReconnectingSilently()) {
         _uiState.update {
           it.copy(
             statusBannerMessage =
@@ -2267,6 +2669,8 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     port: Int,
     profileId: String,
   ) {
+    val previous = _uiState.value.savedConnections.firstOrNull { it.id == id }
+    var updatedTv: SavedTvConnection? = null
     val updated =
       _uiState.value.savedConnections.map { tv ->
         if (tv.id == id) {
@@ -2275,17 +2679,66 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             ipAddress = ipAddress.trim().ifEmpty { tv.ipAddress },
             port = port.takeIf { it in 1..65535 } ?: tv.port,
             profileId = profileId,
-          )
+          ).also { updatedTv = it }
         } else {
           tv
         }
       }
     prefsStore.saveConnections(updated)
+    val saved = updatedTv
+    if (previous == null || saved == null) {
+      _uiState.update {
+        it.copy(
+          savedConnections = updated,
+          statusBannerMessage = "Updated saved TV connection",
+        )
+      }
+      return
+    }
+    val addressChanged = previous.ipAddress != saved.ipAddress || previous.port != saved.port
+    if (lastActiveTarget?.ipAddress == previous.ipAddress && lastActiveTarget?.controlPort == previous.port) {
+      lastActiveTarget =
+        lastActiveTarget?.copy(
+          ipAddress = saved.ipAddress,
+          controlPort = saved.port,
+          customName = saved.customName,
+          profileId = saved.profileId,
+        )
+    }
+    if (pendingTarget?.ipAddress == previous.ipAddress && pendingTarget?.controlPort == previous.port) {
+      pendingTarget =
+        pendingTarget?.copy(
+          ipAddress = saved.ipAddress,
+          controlPort = saved.port,
+          customName = saved.customName,
+          profileId = saved.profileId,
+        )
+    }
+    val currentStatus = _uiState.value.connectionStatus
+    val nextStatus =
+      if (
+        !addressChanged &&
+          currentStatus is ConnectionStatus.Connected &&
+          currentStatus.ipAddress == previous.ipAddress &&
+          currentStatus.port == previous.port
+      ) {
+        currentStatus.copy(displayName = saved.customName)
+      } else {
+        currentStatus
+      }
     _uiState.update {
       it.copy(
         savedConnections = updated,
+        connectionStatus = nextStatus,
         statusBannerMessage = "Updated saved TV connection",
       )
+    }
+    if (
+      addressChanged &&
+        ((currentStatus is ConnectionStatus.Connected && currentStatus.ipAddress == previous.ipAddress) ||
+          (currentStatus is ConnectionStatus.Connecting && currentStatus.ipAddress == previous.ipAddress))
+    ) {
+      connectToSavedTv(saved)
     }
   }
 

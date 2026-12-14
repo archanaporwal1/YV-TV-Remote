@@ -6,6 +6,9 @@ import com.example.proto.remote.RemoteAppLinkLaunchRequest
 import com.example.proto.remote.RemoteConfigure
 import com.example.proto.remote.RemoteDeviceInfo
 import com.example.proto.remote.RemoteDirection
+import com.example.proto.remote.RemoteEditInfo
+import com.example.proto.remote.RemoteImeBatchEdit
+import com.example.proto.remote.RemoteImeObject
 import com.example.proto.remote.RemoteKeyCode
 import com.example.proto.remote.RemoteKeyInject
 import com.example.proto.remote.RemoteMessage
@@ -120,6 +123,12 @@ class RemoteControlClient(
   private val _connectionLatencyMs = MutableStateFlow<Int?>(null)
   val connectionLatencyMs: StateFlow<Int?> = _connectionLatencyMs.asStateFlow()
 
+  private val _isTvKeyboardOpen = MutableStateFlow(false)
+  val isTvKeyboardOpen: StateFlow<Boolean> = _isTvKeyboardOpen.asStateFlow()
+
+  private val _tvImeFieldText = MutableStateFlow("")
+  val tvImeFieldText: StateFlow<String> = _tvImeFieldText.asStateFlow()
+
   private val writeMutex = Mutex()
   private val pingCheckMutex = Mutex()
   private val appLinkLaunchMutex = Mutex()
@@ -134,6 +143,9 @@ class RemoteControlClient(
   @Volatile private var serverAnswersClientPings: Boolean = false
   @Volatile private var activeAppLinkProbe: String? = null
   @Volatile private var connectedHost: String? = null
+  @Volatile private var activeImeCounter: Int = 0
+  @Volatile private var activeImeFieldCounter: Int = 0
+  @Volatile private var activeTvFieldTextLength: Int = 0
   @Volatile var lastLaunchedPackage: String? = null
     private set
   @Volatile var lastServerCertFingerprintSha256: String? = null
@@ -187,12 +199,18 @@ class RemoteControlClient(
     }
   }
 
+  private var lastSessionHost: String? = null
+
   suspend fun connect(host: String, port: Int = DEFAULT_REMOTE_PORT) {
     teardownSessionOnly()
     sessionGenerationCounter.incrementAndGet()
     emitSessionEvent(SessionEvent.Connecting)
     _activeTvAppLabel.value = ""
     _connectionLatencyMs.value = null
+    if (lastSessionHost != null && lastSessionHost != host) {
+      _volumeState.value = TvVolumeState()
+    }
+    lastSessionHost = host
     connectStartedAtMs = System.currentTimeMillis()
 
     val connectSuccess =
@@ -232,6 +250,11 @@ class RemoteControlClient(
           serverAnswersClientPings = false
           unansweredClientPings.set(0)
           activeAppLinkProbe = null
+          activeImeCounter = 0
+          activeImeFieldCounter = 0
+          activeTvFieldTextLength = 0
+          _tvImeFieldText.value = ""
+          _isTvKeyboardOpen.value = false
 
           val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
           scope = sessionScope
@@ -482,7 +505,21 @@ class RemoteControlClient(
             }
           }
           message.hasRemoteImeKeyInject() -> {
-            val appInfo = message.remoteImeKeyInject.appInfo
+            val imeInject = message.remoteImeKeyInject
+            val appInfo = imeInject.appInfo
+            activeImeCounter = appInfo.counter
+            if (imeInject.hasTextFieldStatus()) {
+              val fieldStatus = imeInject.textFieldStatus
+              activeImeFieldCounter = fieldStatus.counterField
+              val tvVal = fieldStatus.value.orEmpty()
+              activeTvFieldTextLength = tvVal.length
+              _tvImeFieldText.value = tvVal
+              _isTvKeyboardOpen.value = true
+            } else {
+              activeTvFieldTextLength = 0
+              _tvImeFieldText.value = ""
+              _isTvKeyboardOpen.value = false
+            }
             val appPkg = appInfo.appPackage.trim()
             val appLbl = appInfo.label.trim()
             if (appLbl.isNotEmpty()) {
@@ -491,6 +528,17 @@ class RemoteControlClient(
             if (appPkg.isNotEmpty()) {
               _detectedTvApp.tryEmit(DetectedTvAppSignal(packageName = appPkg, label = appLbl))
             }
+          }
+          message.hasRemoteImeShowRequest() -> {
+            val showReq = message.remoteImeShowRequest
+            if (showReq.hasRemoteTextFieldStatus()) {
+              val fieldStatus = showReq.remoteTextFieldStatus
+              activeImeFieldCounter = fieldStatus.counterField
+              val tvVal = fieldStatus.value.orEmpty()
+              activeTvFieldTextLength = tvVal.length
+              _tvImeFieldText.value = tvVal
+            }
+            _isTvKeyboardOpen.value = true
           }
           message.hasRemoteStart() -> {
             if (_connectionLatencyMs.value == null && connectStartedAtMs > 0L) {
@@ -512,32 +560,36 @@ class RemoteControlClient(
           }
           message.hasRemoteError() -> {
             val err = message.remoteError
-            val isAppLinkErrorMsg =
-              err.hasMessage() && err.message.hasRemoteAppLinkLaunchRequest()
-            val echoedLink =
-              if (isAppLinkErrorMsg) {
-                err.message.remoteAppLinkLaunchRequest.appLink.trim()
-              } else {
-                ""
-              }
-            val currentProbe = activeAppLinkProbe
-            when {
-              echoedLink.isNotEmpty() -> {
-                _appLinkErrors.tryEmit(echoedLink)
-                if (currentProbe != null && isAppLinkErrorMsg && !appLinksMatch(echoedLink, currentProbe)) {
+            if (!err.value) {
+              // Server acknowledged with error=false (success); never treat as rejection.
+            } else {
+              val isAppLinkErrorMsg =
+                err.hasMessage() && err.message.hasRemoteAppLinkLaunchRequest()
+              val echoedLink =
+                if (isAppLinkErrorMsg) {
+                  err.message.remoteAppLinkLaunchRequest.appLink.trim()
+                } else {
+                  ""
+                }
+              val currentProbe = activeAppLinkProbe
+              when {
+                echoedLink.isNotEmpty() -> {
+                  _appLinkErrors.tryEmit(echoedLink)
+                  if (currentProbe != null && isAppLinkErrorMsg && !appLinksMatch(echoedLink, currentProbe)) {
+                    _appLinkErrors.tryEmit(currentProbe)
+                  }
+                }
+                currentProbe != null -> {
+                  // TV rejected the active OTT launch probe without echoing app_link; treat as non-fatal
                   _appLinkErrors.tryEmit(currentProbe)
                 }
-              }
-              currentProbe != null -> {
-                // TV rejected the active OTT launch probe without echoing app_link; treat as non-fatal
-                _appLinkErrors.tryEmit(currentProbe)
-              }
-              _sessionEvent.value is SessionEvent.Connected -> {
-                // Non-fatal command error on an already established session: keep TLS socket open
-              }
-              else -> {
-                emitSessionEvent(SessionEvent.Error("Remote session error reported by TV."))
-                break
+                _sessionEvent.value is SessionEvent.Connected -> {
+                  // Non-fatal command error on an already established session: keep TLS socket open
+                }
+                else -> {
+                  emitSessionEvent(SessionEvent.Error("Remote session error reported by TV."))
+                  break
+                }
               }
             }
           }
@@ -659,6 +711,101 @@ class RemoteControlClient(
         )
         .build()
     return sendRemoteMessage(message)
+  }
+
+  suspend fun syncLiveTextInput(text: String): Boolean {
+    val replaceEnd = activeTvFieldTextLength.coerceAtLeast(0)
+    val editInfo =
+      RemoteEditInfo.newBuilder()
+        .setInsert(1)
+        .setTextFieldStatus(
+          RemoteImeObject.newBuilder()
+            .setStart(0)
+            .setEnd(replaceEnd)
+            .setValue(text)
+            .build()
+        )
+        .build()
+    val batchEdit =
+      RemoteImeBatchEdit.newBuilder()
+        .setImeCounter(activeImeCounter)
+        .setFieldCounter(activeImeFieldCounter)
+        .addEditInfo(editInfo)
+        .build()
+    val message =
+      RemoteMessage.newBuilder()
+        .setRemoteImeBatchEdit(batchEdit)
+        .build()
+    val sent = sendRemoteMessage(message)
+    if (sent) {
+      activeTvFieldTextLength = text.length
+      _tvImeFieldText.value = text
+    }
+    return sent
+  }
+
+  suspend fun injectDeltaKeycodes(previous: String, next: String): Boolean {
+    val normPrev = normalizeForTvKeycodes(previous)
+    val normNext = normalizeForTvKeycodes(next)
+    if (normPrev == normNext) return true
+    var commonPrefix = 0
+    val minLen = minOf(normPrev.length, normNext.length)
+    while (commonPrefix < minLen && normPrev[commonPrefix] == normNext[commonPrefix]) {
+      commonPrefix++
+    }
+    val deleteCount = normPrev.length - commonPrefix
+    repeat(deleteCount) {
+      if (!sendKey(RemoteKeyCode.KEYCODE_DEL, RemoteDirection.SHORT)) return false
+      if (deleteCount > 1) delay(18L)
+    }
+    val added = normNext.substring(commonPrefix)
+    for (idx in added.indices) {
+      val sent = sendCharKey(added[idx])
+      if (!sent) return false
+      if (added.length > 1 && idx < added.lastIndex) delay(22L)
+    }
+    return true
+  }
+
+  private suspend fun sendCharKey(ch: Char): Boolean {
+    val shiftSpec = charToShiftKeyPair(ch)
+    if (shiftSpec != null) {
+      if (!sendKey(RemoteKeyCode.KEYCODE_SHIFT_LEFT, RemoteDirection.START_LONG)) return false
+      delay(8L)
+      val pressed = sendKey(shiftSpec, RemoteDirection.SHORT)
+      delay(8L)
+      sendKey(RemoteKeyCode.KEYCODE_SHIFT_LEFT, RemoteDirection.END_LONG)
+      return pressed
+    }
+    val key = charToRemoteKeyCode(ch) ?: return true
+    return sendKey(key, RemoteDirection.SHORT)
+  }
+
+  suspend fun sendTextInput(text: String, submitEnter: Boolean = true): Boolean {
+    val clean = text.trim()
+    if (clean.isEmpty()) return false
+    val sentText = syncLiveTextInput(clean)
+    if (!sentText) return false
+    if (submitEnter) {
+      delay(110L)
+      sendKey(RemoteKeyCode.KEYCODE_ENTER, RemoteDirection.SHORT)
+    }
+    return true
+  }
+
+  suspend fun sendDirectImeOrKeycodeText(text: String, submitEnter: Boolean = true): Boolean {
+    val clean = text.trim()
+    if (clean.isEmpty()) return false
+    if (_isTvKeyboardOpen.value) {
+      return sendTextInput(clean, submitEnter = submitEnter)
+    }
+    val typed = injectDeltaKeycodes("", clean)
+    if (!typed) return false
+    if (submitEnter) {
+      delay(110L)
+      return sendKey(RemoteKeyCode.KEYCODE_ENTER, RemoteDirection.SHORT)
+    }
+    return true
   }
 
   private suspend fun sendAppLinkAndAwaitRejection(
@@ -802,6 +949,11 @@ class RemoteControlClient(
       return
     }
     activeAppLinkProbe = null
+    activeImeCounter = 0
+    activeImeFieldCounter = 0
+    activeTvFieldTextLength = 0
+    _tvImeFieldText.value = ""
+    _isTvKeyboardOpen.value = false
     pingPongSignal.getAndSet(null)?.complete(false)
     _connectionLatencyMs.value = null
     lastPingSentAtNs.set(0L)
@@ -828,6 +980,101 @@ class RemoteControlClient(
     private val eventSequence = AtomicLong(1L)
 
     private fun nextEventId(): Long = eventSequence.getAndIncrement()
+
+    internal fun normalizeForTvKeycodes(raw: String): String =
+      buildString(raw.length) {
+        for (ch in raw) {
+          when (ch) {
+            '’', '‘', '‛' -> append('\'')
+            '“', '”', '„' -> append('"')
+            '–', '—', '−' -> append('-')
+            '…' -> append("...")
+            '\u00A0' -> append(' ')
+            else -> append(ch)
+          }
+        }
+      }
+
+    internal fun charToShiftKeyPair(ch: Char): RemoteKeyCode? =
+      when (ch) {
+        in 'A'..'Z' -> charToRemoteKeyCode(ch.lowercaseChar())
+        ':' -> RemoteKeyCode.KEYCODE_SEMICOLON
+        '?' -> RemoteKeyCode.KEYCODE_SLASH
+        '&' -> RemoteKeyCode.KEYCODE_7
+        '_' -> RemoteKeyCode.KEYCODE_MINUS
+        '!' -> RemoteKeyCode.KEYCODE_1
+        '$' -> RemoteKeyCode.KEYCODE_4
+        '%' -> RemoteKeyCode.KEYCODE_5
+        '~' -> RemoteKeyCode.KEYCODE_GRAVE
+        '"' -> RemoteKeyCode.KEYCODE_APOSTROPHE
+        '(' -> RemoteKeyCode.KEYCODE_9
+        ')' -> RemoteKeyCode.KEYCODE_0
+        '^' -> RemoteKeyCode.KEYCODE_6
+        '<' -> RemoteKeyCode.KEYCODE_COMMA
+        '>' -> RemoteKeyCode.KEYCODE_PERIOD
+        '{' -> RemoteKeyCode.KEYCODE_LEFT_BRACKET
+        '}' -> RemoteKeyCode.KEYCODE_RIGHT_BRACKET
+        '|' -> RemoteKeyCode.KEYCODE_BACKSLASH
+        else -> null
+      }
+
+    internal fun charToRemoteKeyCode(ch: Char): RemoteKeyCode? =
+      when (ch.lowercaseChar()) {
+        'a' -> RemoteKeyCode.KEYCODE_A
+        'b' -> RemoteKeyCode.KEYCODE_B
+        'c' -> RemoteKeyCode.KEYCODE_C
+        'd' -> RemoteKeyCode.KEYCODE_D
+        'e' -> RemoteKeyCode.KEYCODE_E
+        'f' -> RemoteKeyCode.KEYCODE_F
+        'g' -> RemoteKeyCode.KEYCODE_G
+        'h' -> RemoteKeyCode.KEYCODE_H
+        'i' -> RemoteKeyCode.KEYCODE_I
+        'j' -> RemoteKeyCode.KEYCODE_J
+        'k' -> RemoteKeyCode.KEYCODE_K
+        'l' -> RemoteKeyCode.KEYCODE_L
+        'm' -> RemoteKeyCode.KEYCODE_M
+        'n' -> RemoteKeyCode.KEYCODE_N
+        'o' -> RemoteKeyCode.KEYCODE_O
+        'p' -> RemoteKeyCode.KEYCODE_P
+        'q' -> RemoteKeyCode.KEYCODE_Q
+        'r' -> RemoteKeyCode.KEYCODE_R
+        's' -> RemoteKeyCode.KEYCODE_S
+        't' -> RemoteKeyCode.KEYCODE_T
+        'u' -> RemoteKeyCode.KEYCODE_U
+        'v' -> RemoteKeyCode.KEYCODE_V
+        'w' -> RemoteKeyCode.KEYCODE_W
+        'x' -> RemoteKeyCode.KEYCODE_X
+        'y' -> RemoteKeyCode.KEYCODE_Y
+        'z' -> RemoteKeyCode.KEYCODE_Z
+        '0' -> RemoteKeyCode.KEYCODE_0
+        '1' -> RemoteKeyCode.KEYCODE_1
+        '2' -> RemoteKeyCode.KEYCODE_2
+        '3' -> RemoteKeyCode.KEYCODE_3
+        '4' -> RemoteKeyCode.KEYCODE_4
+        '5' -> RemoteKeyCode.KEYCODE_5
+        '6' -> RemoteKeyCode.KEYCODE_6
+        '7' -> RemoteKeyCode.KEYCODE_7
+        '8' -> RemoteKeyCode.KEYCODE_8
+        '9' -> RemoteKeyCode.KEYCODE_9
+        ' ' -> RemoteKeyCode.KEYCODE_SPACE
+        '-' -> RemoteKeyCode.KEYCODE_MINUS
+        '.' -> RemoteKeyCode.KEYCODE_PERIOD
+        ',' -> RemoteKeyCode.KEYCODE_COMMA
+        '/' -> RemoteKeyCode.KEYCODE_SLASH
+        '@' -> RemoteKeyCode.KEYCODE_AT
+        '+' -> RemoteKeyCode.KEYCODE_PLUS
+        '=' -> RemoteKeyCode.KEYCODE_EQUALS
+        ';' -> RemoteKeyCode.KEYCODE_SEMICOLON
+        '\'' -> RemoteKeyCode.KEYCODE_APOSTROPHE
+        '\\' -> RemoteKeyCode.KEYCODE_BACKSLASH
+        '[' -> RemoteKeyCode.KEYCODE_LEFT_BRACKET
+        ']' -> RemoteKeyCode.KEYCODE_RIGHT_BRACKET
+        '`' -> RemoteKeyCode.KEYCODE_GRAVE
+        '*' -> RemoteKeyCode.KEYCODE_STAR
+        '#' -> RemoteKeyCode.KEYCODE_POUND
+        '\n' -> RemoteKeyCode.KEYCODE_ENTER
+        else -> null
+      }
 
     internal fun appLinksMatch(a: String, b: String): Boolean {
       val cleanA = a.trim().trimEnd('/')

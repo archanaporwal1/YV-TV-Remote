@@ -12,8 +12,19 @@ sealed class ParsedVoiceCommand {
     val cue: FeedbackCue = FeedbackCue.NAV_TICK,
   ) : ParsedVoiceCommand()
 
+  data class SendKeySequence(
+    val keys: List<RemoteKeyCode>,
+    val label: String,
+    val cue: FeedbackCue = FeedbackCue.NAV_TICK,
+  ) : ParsedVoiceCommand()
+
   data class OpenOttApp(
     val shortcut: TvAppShortcut,
+    val label: String,
+  ) : ParsedVoiceCommand()
+
+  data class SearchTv(
+    val query: String,
     val label: String,
   ) : ParsedVoiceCommand()
 }
@@ -21,7 +32,7 @@ sealed class ParsedVoiceCommand {
 object VoiceCommandParser {
 
   private val politePrefixes = listOf("please ", "can you ", "hey tv ", "tv ")
-  private val ottVerbs = listOf("open ", "launch ", "start ", "run ", "switch to ", "go to ")
+  private val ottVerbs = listOf("open ", "launch ", "start ", "run ", "watch ", "switch to ", "go to ")
 
   fun parse(
     transcript: String,
@@ -56,6 +67,12 @@ object VoiceCommandParser {
     // 1. Direct TV key & playback commands
     matchDirectKeyCommand(normalized)?.let { return it }
 
+    // 1b. Direct TV channel number commands ("channel 5", "tune to 24")
+    matchChannelNumberCommand(normalized)?.let { return it }
+
+    // 1c. TV search queries ("search stranger things", "search for cricket")
+    matchSearchCommand(normalized)?.let { return it }
+
     // 2. OTT app launch commands ("open netflix", "launch youtube", or exact app name)
     for (verb in ottVerbs) {
       if (normalized.startsWith(verb)) {
@@ -88,7 +105,7 @@ object VoiceCommandParser {
       "volume down", "quieter", "softer", "turn down volume", "turn down the volume", "decrease volume", "lower volume" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_VOLUME_DOWN, "Volume Down", FeedbackCue.NAV_TICK)
 
-      "mute", "unmute", "mute tv", "mute volume", "silence" ->
+      "mute", "unmute", "mute tv", "mute volume", "mute audio", "unmute tv", "toggle mute", "silence" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_VOLUME_MUTE, "Toggled Mute", FeedbackCue.BACK_HOME)
 
       "channel up", "next channel" ->
@@ -106,7 +123,7 @@ object VoiceCommandParser {
       "next", "next track", "next episode", "next video", "skip" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_MEDIA_NEXT, "Next", FeedbackCue.NAV_TICK)
 
-      "previous", "previous track", "previous episode", "previous video" ->
+      "previous", "previous track", "previous episode", "previous video", "replay", "restart" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_MEDIA_PREVIOUS, "Previous", FeedbackCue.NAV_TICK)
 
       "rewind", "skip back", "seek back", "go backward" ->
@@ -115,31 +132,34 @@ object VoiceCommandParser {
       "fast forward", "forward", "skip forward", "seek forward" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_MEDIA_FAST_FORWARD, "Fast Forward", FeedbackCue.NAV_TICK)
 
-      "home", "go home", "home screen", "go to home" ->
+      "home", "go home", "home screen", "go to home", "press home" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_HOME, "Home", FeedbackCue.BACK_HOME)
 
-      "back", "go back", "return" ->
+      "back", "go back", "return", "press back", "exit", "close", "close app" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_BACK, "Back", FeedbackCue.BACK_HOME)
 
       "menu", "open menu", "options" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_MENU, "Menu", FeedbackCue.NAV_TICK)
 
-      "input", "hdmi", "source", "switch input", "change input" ->
+      "search", "open search", "tv search", "search tv", "search on tv" ->
+        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_SEARCH, "TV Search", FeedbackCue.NAV_TICK)
+
+      "input", "hdmi", "hdmi input", "source", "switch input", "change input", "change source", "tv input" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_TV_INPUT, "Input Source", FeedbackCue.NAV_TICK)
 
-      "power", "power off", "turn off", "turn off tv", "turn off the tv", "turn on", "turn on tv", "sleep" ->
+      "power", "power off", "power on", "turn off", "turn off tv", "turn off the tv", "turn on", "turn on tv", "wake up", "sleep" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_POWER, "Power Toggle", FeedbackCue.POWER_OR_APP)
 
       "settings", "open settings", "tv settings" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_SETTINGS, "TV Settings", FeedbackCue.NAV_TICK)
 
-      "captions", "subtitles", "toggle captions", "toggle subtitles" ->
+      "captions", "subtitles", "toggle captions", "toggle subtitles", "captions on", "captions off", "subtitles on", "subtitles off", "closed captions" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_CAPTIONS, "Captions", FeedbackCue.NAV_TICK)
 
-      "guide", "tv guide", "channel guide" ->
+      "guide", "open guide", "tv guide", "channel guide", "tv listings" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_GUIDE, "TV Guide", FeedbackCue.NAV_TICK)
 
-      "ok", "okay", "select", "enter", "confirm", "click" ->
+      "ok", "okay", "select", "enter", "enter key", "press ok", "press select", "confirm", "click" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_DPAD_CENTER, "Select OK", FeedbackCue.CONFIRM_CHIME)
 
       "up", "move up", "scroll up", "go up" ->
@@ -156,6 +176,48 @@ object VoiceCommandParser {
 
       else -> null
     }
+  }
+
+  private fun matchChannelNumberCommand(normalized: String): ParsedVoiceCommand.SendKeySequence? {
+    val match = Regex("^(?:channel|tune to|go to channel|switch to channel)\\s+(\\d{1,4})$").matchEntire(normalized)
+      ?: return null
+    val digits = match.groupValues[1]
+    val keys =
+      digits.map { ch ->
+        when (ch) {
+          '0' -> RemoteKeyCode.KEYCODE_0
+          '1' -> RemoteKeyCode.KEYCODE_1
+          '2' -> RemoteKeyCode.KEYCODE_2
+          '3' -> RemoteKeyCode.KEYCODE_3
+          '4' -> RemoteKeyCode.KEYCODE_4
+          '5' -> RemoteKeyCode.KEYCODE_5
+          '6' -> RemoteKeyCode.KEYCODE_6
+          '7' -> RemoteKeyCode.KEYCODE_7
+          '8' -> RemoteKeyCode.KEYCODE_8
+          else -> RemoteKeyCode.KEYCODE_9
+        }
+      }
+    return ParsedVoiceCommand.SendKeySequence(
+      keys = keys,
+      label = "Channel $digits",
+      cue = FeedbackCue.NAV_TICK,
+    )
+  }
+
+  private fun matchSearchCommand(normalized: String): ParsedVoiceCommand.SearchTv? {
+    val prefixes = listOf("search for ", "search on tv for ", "search tv for ", "find ", "search ")
+    for (prefix in prefixes) {
+      if (normalized.startsWith(prefix)) {
+        val query = normalized.removePrefix(prefix).trim()
+        if (query.isNotEmpty()) {
+          return ParsedVoiceCommand.SearchTv(
+            query = query,
+            label = "Searching \"$query\"",
+          )
+        }
+      }
+    }
+    return null
   }
 
   private fun findMatchingShortcut(

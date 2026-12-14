@@ -1414,7 +1414,7 @@ class ExampleRobolectricTest {
     val receivedKeyCodes =
       java.util.Collections.synchronizedList(mutableListOf<com.example.proto.remote.RemoteKeyCode>())
     val receivedAppLinks = java.util.Collections.synchronizedList(mutableListOf<String>())
-    val commandsLatch = java.util.concurrent.CountDownLatch(2)
+    val commandsLatch = java.util.concurrent.CountDownLatch(3)
 
     val serverThread =
       Thread {
@@ -1476,15 +1476,16 @@ class ExampleRobolectricTest {
 
     viewModel.onVoiceFinalResult("volume up")
     viewModel.onVoiceFinalResult("open netflix")
-    viewModel.onVoiceFinalResult("search up")
+    viewModel.onVoiceFinalResult("search stranger things")
+    viewModel.onVoiceFinalResult("blablabla invalid command")
     assertTrue(
-      "Expected voice key and OTT app launch to arrive, got keys=$receivedKeyCodes links=$receivedAppLinks",
+      "Expected voice keys and OTT app launch to arrive, got keys=$receivedKeyCodes links=$receivedAppLinks",
       commandsLatch.await(4, java.util.concurrent.TimeUnit.SECONDS),
     )
     assertTrue(receivedKeyCodes.contains(com.example.proto.remote.RemoteKeyCode.KEYCODE_VOLUME_UP))
-    assertFalse(receivedKeyCodes.contains(com.example.proto.remote.RemoteKeyCode.KEYCODE_SEARCH))
+    assertTrue(receivedKeyCodes.contains(com.example.proto.remote.RemoteKeyCode.KEYCODE_SEARCH))
     assertTrue(receivedAppLinks.any { it.contains("netflix", ignoreCase = true) })
-    assertEquals("search up", viewModel.uiState.value.voiceState.lastTranscript)
+    assertEquals("blablabla invalid command", viewModel.uiState.value.voiceState.lastTranscript)
     assertNotNull(viewModel.uiState.value.voiceState.errorMessage)
 
     viewModel.disconnect()
@@ -3496,6 +3497,762 @@ class ExampleRobolectricTest {
     assertEquals(1, loaded.size)
     assertEquals("tv_bad_port", loaded.first().id)
     assertEquals(6466, loaded.first().port)
+  }
+
+  @Test
+  fun `host port validation and Play Store package extraction handle valid and malformed inputs`() {
+    assertTrue(com.example.remote.ui.isValidTvHostInput("192.168.1.42"))
+    assertTrue(com.example.remote.ui.isValidTvHostInput("127.0.0.1"))
+    assertTrue(com.example.remote.ui.isValidTvHostInput("bravia-living.local"))
+    assertFalse(com.example.remote.ui.isValidTvHostInput(""))
+    assertFalse(com.example.remote.ui.isValidTvHostInput("192.168."))
+    assertFalse(com.example.remote.ui.isValidTvHostInput("192.168.1"))
+    assertFalse(com.example.remote.ui.isValidTvHostInput("999.168.1.1"))
+    assertFalse(com.example.remote.ui.isValidTvHostInput("192.168.1.1:6466"))
+
+    assertTrue(com.example.remote.ui.isValidPortInput("6466"))
+    assertTrue(com.example.remote.ui.isValidPortInput("1"))
+    assertTrue(com.example.remote.ui.isValidPortInput("65535"))
+    assertFalse(com.example.remote.ui.isValidPortInput("0"))
+    assertFalse(com.example.remote.ui.isValidPortInput("70000"))
+    assertFalse(com.example.remote.ui.isValidPortInput(""))
+
+    assertEquals(
+      "com.tubitv",
+      com.example.remote.ui.extractPackageIdFromInput("https://play.google.com/store/apps/details?id=com.tubitv"),
+    )
+    assertEquals(
+      "com.sonyliv.tv",
+      com.example.remote.ui.extractPackageIdFromInput("market://details?id=com.sonyliv.tv"),
+    )
+    assertEquals(
+      "com.plexapp.android",
+      com.example.remote.ui.extractPackageIdFromInput("com.plexapp.android"),
+    )
+    assertEquals("", com.example.remote.ui.extractPackageIdFromInput("https://www.netflix.com"))
+  }
+
+  @Test
+  fun `voice command parser supports channel numbers, watch verb, subtitles, and rejects search`() {
+    val channelCmd = com.example.remote.voice.VoiceCommandParser.parse("Channel 24")
+    assertTrue(channelCmd is com.example.remote.voice.ParsedVoiceCommand.SendKeySequence)
+    val seq = channelCmd as com.example.remote.voice.ParsedVoiceCommand.SendKeySequence
+    assertEquals(
+      listOf(
+        com.example.proto.remote.RemoteKeyCode.KEYCODE_2,
+        com.example.proto.remote.RemoteKeyCode.KEYCODE_4,
+      ),
+      seq.keys,
+    )
+    assertEquals("Channel 24", seq.label)
+
+    val watchCmd = com.example.remote.voice.VoiceCommandParser.parse("Watch Netflix")
+    assertTrue(watchCmd is com.example.remote.voice.ParsedVoiceCommand.OpenOttApp)
+    assertEquals("netflix", (watchCmd as com.example.remote.voice.ParsedVoiceCommand.OpenOttApp).shortcut.id)
+
+    val subsCmd = com.example.remote.voice.VoiceCommandParser.parse("Subtitles on")
+    assertTrue(subsCmd is com.example.remote.voice.ParsedVoiceCommand.SendKey)
+    assertEquals(
+      com.example.proto.remote.RemoteKeyCode.KEYCODE_CAPTIONS,
+      (subsCmd as com.example.remote.voice.ParsedVoiceCommand.SendKey).keyCode,
+    )
+
+    val exitCmd = com.example.remote.voice.VoiceCommandParser.parse("exit")
+    assertTrue(exitCmd is com.example.remote.voice.ParsedVoiceCommand.SendKey)
+    assertEquals(
+      com.example.proto.remote.RemoteKeyCode.KEYCODE_BACK,
+      (exitCmd as com.example.remote.voice.ParsedVoiceCommand.SendKey).keyCode,
+    )
+
+    val globalSearchCmd = com.example.remote.voice.VoiceCommandParser.parse("search on tv")
+    assertTrue(globalSearchCmd is com.example.remote.voice.ParsedVoiceCommand.SendKey)
+    assertEquals(
+      com.example.proto.remote.RemoteKeyCode.KEYCODE_SEARCH,
+      (globalSearchCmd as com.example.remote.voice.ParsedVoiceCommand.SendKey).keyCode,
+    )
+
+    val querySearchCmd = com.example.remote.voice.VoiceCommandParser.parse("search comedy movies")
+    assertTrue(querySearchCmd is com.example.remote.voice.ParsedVoiceCommand.SearchTv)
+    assertEquals(
+      "comedy movies",
+      (querySearchCmd as com.example.remote.voice.ParsedVoiceCommand.SearchTv).query,
+    )
+  }
+
+  @Test
+  fun `retryCurrentTarget preserves saved deviceName and migrates to fresher mDNS IP`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val certManager = CertificateManager(app)
+    val serverKeyStore = certManager.ensureClientIdentity()
+    val kmf =
+      javax.net.ssl.KeyManagerFactory.getInstance(
+        javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()
+      ).apply {
+        init(serverKeyStore, "yvtv_remote_keystore_pass".toCharArray())
+      }
+    val trustAll =
+      object : javax.net.ssl.X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+        override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+        override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+      }
+    val serverSslContext =
+      javax.net.ssl.SSLContext.getInstance("TLS").apply {
+        init(kmf.keyManagers, arrayOf<javax.net.ssl.TrustManager>(trustAll), null)
+      }
+    val serverSocket =
+      (serverSslContext.serverSocketFactory.createServerSocket(0) as javax.net.ssl.SSLServerSocket)
+        .apply { needClientAuth = false }
+
+    val keepAlive = java.util.concurrent.CountDownLatch(1)
+    val serverThread =
+      Thread {
+        try {
+          val client = serverSocket.accept() as javax.net.ssl.SSLSocket
+          client.startHandshake()
+          val cfg =
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteConfigure(
+                com.example.proto.remote.RemoteConfigure.newBuilder().setCode1(622).build()
+              )
+              .build()
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(client.outputStream, cfg)
+          val start =
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteStart(
+                com.example.proto.remote.RemoteStart.newBuilder().setStarted(true).build()
+              )
+              .build()
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(client.outputStream, start)
+          keepAlive.await(5, java.util.concurrent.TimeUnit.SECONDS)
+          client.close()
+        } catch (_: Throwable) {
+        } finally {
+          try { serverSocket.close() } catch (_: Exception) {}
+        }
+      }.apply { start() }
+
+    val prefsStore = RemotePreferencesStore(app)
+    val saved =
+      prefsStore.upsertConnection(
+        profileId = "prof_home",
+        customName = "Living Room OLED",
+        deviceName = "BRAVIA-4K-Living",
+        ipAddress = "10.0.0.77",
+        port = serverSocket.localPort,
+      )
+
+    val viewModel = com.example.remote.ui.RemoteViewModel(app)
+    val uiStateField = com.example.remote.ui.RemoteViewModel::class.java.getDeclaredField("_uiState")
+    uiStateField.isAccessible = true
+    @Suppress("UNCHECKED_CAST")
+    val stateFlow = uiStateField.get(viewModel) as kotlinx.coroutines.flow.MutableStateFlow<com.example.remote.ui.RemoteUiState>
+    stateFlow.value =
+      stateFlow.value.copy(
+        discoveredTvs =
+          listOf(
+            com.example.remote.discovery.DiscoveredTv(
+              serviceName = "BRAVIA-4K-Living",
+              displayName = "BRAVIA-4K-Living",
+              ipAddress = "127.0.0.1",
+              port = serverSocket.localPort,
+            )
+          ),
+        connectionStatus =
+          com.example.remote.ui.ConnectionStatus.Error(
+            message = "Unreachable",
+            targetIp = saved.ipAddress,
+            targetPort = saved.port,
+            targetName = saved.customName,
+          ),
+      )
+
+    viewModel.retryCurrentTarget()
+
+    val mainLooperShadow = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+    val deadline = System.currentTimeMillis() + 5_000L
+    while (System.currentTimeMillis() < deadline &&
+      viewModel.uiState.value.connectionStatus !is com.example.remote.ui.ConnectionStatus.Connected
+    ) {
+      mainLooperShadow.idle()
+      Thread.sleep(25L)
+      mainLooperShadow.idleFor(java.time.Duration.ofMillis(25))
+    }
+
+    val status = viewModel.uiState.value.connectionStatus
+    assertTrue("Expected Connected after mDNS IP migration on retry, got $status", status is com.example.remote.ui.ConnectionStatus.Connected)
+    assertEquals("127.0.0.1", (status as com.example.remote.ui.ConnectionStatus.Connected).ipAddress)
+
+    keepAlive.countDown()
+    viewModel.disconnect()
+    mainLooperShadow.idle()
+    serverThread.join(1_500L)
+  }
+
+  @Test
+  fun `extractFirstUrlOrLink and looksLikeUrlOrLink handle copied links, bare domains, packages, and plain queries`() {
+    assertEquals(
+      "https://youtu.be/dQw4w9WgXcQ",
+      com.example.remote.data.TvAppShortcuts.extractFirstUrlOrLink("Check out https://youtu.be/dQw4w9WgXcQ!"),
+    )
+    assertEquals(
+      "https://www.netflix.com/title/80057281",
+      com.example.remote.data.TvAppShortcuts.extractFirstUrlOrLink("www.netflix.com/title/80057281"),
+    )
+    assertEquals(
+      "https://youtube.com/watch?v=abc123",
+      com.example.remote.data.TvAppShortcuts.extractFirstUrlOrLink("youtube.com/watch?v=abc123"),
+    )
+    assertEquals(
+      "market://details?id=com.netflix.ninja",
+      com.example.remote.data.TvAppShortcuts.extractFirstUrlOrLink("com.netflix.ninja"),
+    )
+    org.junit.Assert.assertNull(com.example.remote.data.TvAppShortcuts.extractFirstUrlOrLink("Dune Part 2"))
+    assertTrue(com.example.remote.data.TvAppShortcuts.looksLikeUrlOrLink("imdb.com/title/tt15239678"))
+    assertFalse(com.example.remote.data.TvAppShortcuts.looksLikeUrlOrLink("action movies 2025"))
+  }
+
+  @Test
+  fun `buildSearchLaunchPlan generates app deep links and web search fallbacks across Smart TV apps`() {
+    val yt = com.example.remote.data.TvAppShortcuts.findMetadataPreset("youtube")!!
+    val ytPlan = com.example.remote.data.TvAppShortcuts.buildSearchLaunchPlan(yt, "lofi beats")!!
+    assertTrue(ytPlan.nativeCandidates.any { it.contains("vnd.youtube://results?search_query=lofi%20beats") })
+    assertTrue(ytPlan.nativeCandidates.any { it.contains("com.google.android.youtube.tv") && it.contains("search_query=lofi%20beats") })
+    assertEquals("https://www.youtube.com/results?search_query=lofi%20beats", ytPlan.browserFallback)
+
+    val netflix = com.example.remote.data.TvAppShortcuts.findMetadataPreset("netflix")!!
+    val netflixPlan = com.example.remote.data.TvAppShortcuts.buildSearchLaunchPlan(netflix, "Stranger Things")!!
+    assertTrue(netflixPlan.nativeCandidates.any { it.contains("com.netflix.ninja") && it.contains("Stranger%20Things") })
+    assertEquals("https://www.netflix.com/search?q=Stranger%20Things", netflixPlan.browserFallback)
+
+    val hotstar = com.example.remote.data.TvAppShortcuts.findMetadataPreset("hotstar")!!
+    val hotstarPlan = com.example.remote.data.TvAppShortcuts.buildSearchLaunchPlan(hotstar, "IPL")!!
+    assertTrue(hotstarPlan.nativeCandidates.any { it.contains("in.startv.hotstar") && it.contains("search_query=IPL") })
+    assertEquals("https://www.jiohotstar.com/in/explore?search_query=IPL", hotstarPlan.browserFallback)
+
+    val spotify = com.example.remote.data.TvAppShortcuts.findMetadataPreset("spotify")!!
+    val spotifyPlan = com.example.remote.data.TvAppShortcuts.buildSearchLaunchPlan(spotify, "Arijit Singh")!!
+    assertTrue(spotifyPlan.nativeCandidates.any { it == "spotify:search:Arijit%20Singh" })
+    assertEquals("https://open.spotify.com/search/Arijit%20Singh", spotifyPlan.browserFallback)
+
+    val custom =
+      com.example.remote.data.TvAppShortcut(
+        id = "custom_tubi",
+        name = "Tubi",
+        badge = "TB",
+        appLink = "https://tubitv.com",
+        accentColor = androidx.compose.ui.graphics.Color.Yellow,
+        isCustom = true,
+      )
+    val customPlan = com.example.remote.data.TvAppShortcuts.buildSearchLaunchPlan(custom, "comedy")!!
+    assertEquals("https://tubitv.com/search?q=comedy", customPlan.browserFallback)
+  }
+
+  @Test
+  fun `remoteClient sendTextInput tracks IME counters and emits RemoteImeBatchEdit with Enter`() = kotlinx.coroutines.runBlocking {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val certManager = CertificateManager(app)
+    val serverKeyStore = certManager.ensureClientIdentity()
+    val kmf =
+      javax.net.ssl.KeyManagerFactory.getInstance(
+        javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()
+      ).apply {
+        init(serverKeyStore, "yvtv_remote_keystore_pass".toCharArray())
+      }
+    val trustAll =
+      object : javax.net.ssl.X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+        override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+        override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+      }
+    val serverSslContext =
+      javax.net.ssl.SSLContext.getInstance("TLS").apply {
+        init(kmf.keyManagers, arrayOf<javax.net.ssl.TrustManager>(trustAll), null)
+      }
+    val serverSocket =
+      (serverSslContext.serverSocketFactory.createServerSocket(0) as javax.net.ssl.SSLServerSocket)
+        .apply { needClientAuth = false }
+
+    val receivedText = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    val receivedImeCounter = java.util.concurrent.atomic.AtomicInteger(-1)
+    val receivedFieldCounter = java.util.concurrent.atomic.AtomicInteger(-1)
+    val sawEnterKey = java.util.concurrent.atomic.AtomicBoolean(false)
+    val imeReceivedLatch = java.util.concurrent.CountDownLatch(2)
+
+    val serverThread =
+      Thread {
+        try {
+          val client = serverSocket.accept() as javax.net.ssl.SSLSocket
+          client.startHandshake()
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+            client.outputStream,
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteConfigure(com.example.proto.remote.RemoteConfigure.newBuilder().setCode1(622).build())
+              .build(),
+          )
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+            client.outputStream,
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteImeKeyInject(
+                com.example.proto.remote.RemoteImeKeyInject.newBuilder()
+                  .setTextFieldStatus(
+                    com.example.proto.remote.RemoteTextFieldStatus.newBuilder()
+                      .setCounterField(7)
+                      .setStart(0)
+                      .setEnd(0)
+                      .setValue("")
+                      .build()
+                  )
+                  .build()
+              )
+              .build(),
+          )
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+            client.outputStream,
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteImeShowRequest(
+                com.example.proto.remote.RemoteImeShowRequest.newBuilder()
+                  .setRemoteTextFieldStatus(
+                    com.example.proto.remote.RemoteTextFieldStatus.newBuilder()
+                      .setCounterField(7)
+                      .setStart(0)
+                      .setEnd(0)
+                      .setValue("")
+                      .build()
+                  )
+                  .build()
+              )
+              .build(),
+          )
+          val input = client.inputStream
+          while (!client.isClosed) {
+            val frame = com.example.remote.protocol.DelimitedStreamHelper.readDelimitedBytes(input) ?: break
+            val msg = com.example.proto.remote.RemoteMessage.parseFrom(frame)
+            if (msg.hasRemoteImeBatchEdit()) {
+              val batch = msg.remoteImeBatchEdit
+              receivedImeCounter.set(batch.imeCounter)
+              receivedFieldCounter.set(batch.fieldCounter)
+              if (batch.editInfoCount > 0) {
+                receivedText.set(batch.getEditInfo(0).textFieldStatus.value)
+              }
+              imeReceivedLatch.countDown()
+            } else if (msg.hasRemoteKeyInject() &&
+              msg.remoteKeyInject.keyCode == com.example.proto.remote.RemoteKeyCode.KEYCODE_ENTER
+            ) {
+              sawEnterKey.set(true)
+              imeReceivedLatch.countDown()
+            }
+          }
+          client.close()
+        } catch (_: Throwable) {
+        } finally {
+          try { serverSocket.close() } catch (_: Exception) {}
+        }
+      }.apply { start() }
+
+    val client = com.example.remote.protocol.RemoteControlClient(certManager)
+    client.connect("127.0.0.1", serverSocket.localPort)
+
+    val deadline = System.currentTimeMillis() + 2_000L
+    while (System.currentTimeMillis() < deadline && !client.isTvKeyboardOpen.value) {
+      kotlinx.coroutines.delay(20L)
+    }
+    assertTrue(client.isConnectionHealthy())
+    assertTrue("Expected isTvKeyboardOpen to become true", client.isTvKeyboardOpen.value)
+
+    val sent = client.sendTextInput("interstellar", submitEnter = true)
+    assertTrue(sent)
+    assertTrue(imeReceivedLatch.await(3, java.util.concurrent.TimeUnit.SECONDS))
+    assertEquals("interstellar", receivedText.get())
+    assertEquals(7, receivedFieldCounter.get())
+    assertTrue(receivedImeCounter.get() >= 0)
+    assertTrue(sawEnterKey.get())
+
+    client.disconnect()
+    serverThread.join(1_500L)
+  }
+
+  @Test
+  fun `RemoteViewModel openSearchSheet live draft and injectClipboardContentToTv inject directly onto TV`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val certManager = CertificateManager(app)
+    val serverKeyStore = certManager.ensureClientIdentity()
+    val kmf =
+      javax.net.ssl.KeyManagerFactory.getInstance(
+        javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()
+      ).apply {
+        init(serverKeyStore, "yvtv_remote_keystore_pass".toCharArray())
+      }
+    val trustAll =
+      object : javax.net.ssl.X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+        override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+        override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+      }
+    val serverSslContext =
+      javax.net.ssl.SSLContext.getInstance("TLS").apply {
+        init(kmf.keyManagers, arrayOf<javax.net.ssl.TrustManager>(trustAll), null)
+      }
+    val serverSocket =
+      (serverSslContext.serverSocketFactory.createServerSocket(0) as javax.net.ssl.SSLServerSocket)
+        .apply { needClientAuth = false }
+
+    val receivedKeyCodes = java.util.Collections.synchronizedList(mutableListOf<com.example.proto.remote.RemoteKeyCode>())
+    val receivedBatchTexts = java.util.Collections.synchronizedList(mutableListOf<String>())
+    val receivedAppLinks = java.util.Collections.synchronizedList(mutableListOf<String>())
+    val doneLatch = java.util.concurrent.CountDownLatch(3)
+
+    val serverThread =
+      Thread {
+        try {
+          val client = serverSocket.accept() as javax.net.ssl.SSLSocket
+          client.startHandshake()
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+            client.outputStream,
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteConfigure(com.example.proto.remote.RemoteConfigure.newBuilder().setCode1(622).build())
+              .build(),
+          )
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+            client.outputStream,
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteStart(com.example.proto.remote.RemoteStart.newBuilder().setStarted(true).build())
+              .build(),
+          )
+          val input = client.inputStream
+          while (!client.isClosed) {
+            val frame = com.example.remote.protocol.DelimitedStreamHelper.readDelimitedBytes(input) ?: break
+            val msg = com.example.proto.remote.RemoteMessage.parseFrom(frame)
+            if (msg.hasRemoteKeyInject()) {
+              val key = msg.remoteKeyInject.keyCode
+              receivedKeyCodes.add(key)
+              if (key == com.example.proto.remote.RemoteKeyCode.KEYCODE_SEARCH) {
+                com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+                  client.outputStream,
+                  com.example.proto.remote.RemoteMessage.newBuilder()
+                    .setRemoteImeShowRequest(
+                      com.example.proto.remote.RemoteImeShowRequest.newBuilder()
+                        .setRemoteTextFieldStatus(
+                          com.example.proto.remote.RemoteTextFieldStatus.newBuilder()
+                            .setCounterField(2)
+                            .setValue("")
+                            .build()
+                        )
+                        .build()
+                    )
+                    .build(),
+                )
+                doneLatch.countDown()
+              }
+            } else if (msg.hasRemoteImeBatchEdit()) {
+              val text = msg.remoteImeBatchEdit.getEditInfo(0).textFieldStatus.value
+              receivedBatchTexts.add(text)
+              doneLatch.countDown()
+            } else if (msg.hasRemoteAppLinkLaunchRequest()) {
+              receivedAppLinks.add(msg.remoteAppLinkLaunchRequest.appLink)
+              com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+                client.outputStream,
+                com.example.proto.remote.RemoteMessage.newBuilder()
+                  .setRemoteError(
+                    com.example.proto.remote.RemoteError.newBuilder().setValue(false).build()
+                  )
+                  .build(),
+              )
+              doneLatch.countDown()
+            }
+          }
+          client.close()
+        } catch (_: Throwable) {
+        } finally {
+          try { serverSocket.close() } catch (_: Exception) {}
+        }
+      }.apply { start() }
+
+    fun pumpMainLooperUntil(timeoutMs: Long = 5_000L, condition: () -> Boolean): Boolean {
+      val mainLooperShadow = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+      val deadline = System.currentTimeMillis() + timeoutMs
+      while (System.currentTimeMillis() < deadline) {
+        mainLooperShadow.idle()
+        if (condition()) return true
+        Thread.sleep(25L)
+        mainLooperShadow.idleFor(java.time.Duration.ofMillis(25))
+      }
+      mainLooperShadow.idle()
+      return condition()
+    }
+
+    val viewModel = com.example.remote.ui.RemoteViewModel(app)
+    viewModel.connectManualIp("127.0.0.1", serverSocket.localPort, "Living Room TV")
+    assertTrue(
+      pumpMainLooperUntil {
+        viewModel.uiState.value.connectionStatus is com.example.remote.ui.ConnectionStatus.Connected
+      }
+    )
+
+    // Opening textpad does NOT hijack active TV app with KEYCODE_SEARCH;
+    // explicit triggerGlobalTvSearch opens TV Search and activates TV IME.
+    viewModel.openSearchSheet(true)
+    pumpMainLooperUntil(150L) { false }
+    assertFalse(receivedKeyCodes.contains(com.example.proto.remote.RemoteKeyCode.KEYCODE_SEARCH))
+    viewModel.triggerGlobalTvSearch("")
+    assertTrue(
+      pumpMainLooperUntil {
+        receivedKeyCodes.contains(com.example.proto.remote.RemoteKeyCode.KEYCODE_SEARCH) &&
+          viewModel.uiState.value.isTvKeyboardOpen
+      }
+    )
+    viewModel.openSearchSheet(true)
+
+    // Typing updates the TV text field live via RemoteImeBatchEdit
+    viewModel.onSearchDraftChanged("interstellar")
+    assertTrue(
+      pumpMainLooperUntil {
+        receivedBatchTexts.contains("interstellar")
+      }
+    )
+
+    // Pasting a copied URL directly injects/launches it onto TV without showing it in app
+    viewModel.injectClipboardContentToTv("Check out https://youtu.be/dQw4w9WgXcQ")
+    assertTrue(
+      pumpMainLooperUntil {
+        receivedAppLinks.contains("https://youtu.be/dQw4w9WgXcQ")
+      }
+    )
+    assertEquals("", viewModel.uiState.value.tvSearchDraft)
+    assertFalse(viewModel.uiState.value.showSearchSheet)
+
+    // Pasting plain text directly injects it into TV text box + Enter without keeping it in app
+    viewModel.injectClipboardContentToTv("oppenheimer")
+    assertTrue(doneLatch.await(4, java.util.concurrent.TimeUnit.SECONDS))
+    assertTrue(
+      pumpMainLooperUntil {
+        receivedBatchTexts.contains("oppenheimer")
+      }
+    )
+    assertEquals("", viewModel.uiState.value.tvSearchDraft)
+
+    viewModel.disconnect()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    serverThread.join(1_500L)
+  }
+
+  @Test
+  fun `remoteClient injectDeltaKeycodes handles additions and backspaces on non-IME TV apps`() = kotlinx.coroutines.runBlocking {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val certManager = CertificateManager(app)
+    val serverKeyStore = certManager.ensureClientIdentity()
+    val kmf =
+      javax.net.ssl.KeyManagerFactory.getInstance(
+        javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()
+      ).apply {
+        init(serverKeyStore, "yvtv_remote_keystore_pass".toCharArray())
+      }
+    val trustAll =
+      object : javax.net.ssl.X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+        override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+        override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+      }
+    val serverSslContext =
+      javax.net.ssl.SSLContext.getInstance("TLS").apply {
+        init(kmf.keyManagers, arrayOf<javax.net.ssl.TrustManager>(trustAll), null)
+      }
+    val serverSocket =
+      (serverSslContext.serverSocketFactory.createServerSocket(0) as javax.net.ssl.SSLServerSocket)
+        .apply { needClientAuth = false }
+
+    val receivedKeys = java.util.Collections.synchronizedList(mutableListOf<com.example.proto.remote.RemoteKeyCode>())
+    val keysLatch = java.util.concurrent.CountDownLatch(2)
+
+    val serverThread =
+      Thread {
+        try {
+          val client = serverSocket.accept() as javax.net.ssl.SSLSocket
+          client.startHandshake()
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+            client.outputStream,
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteConfigure(com.example.proto.remote.RemoteConfigure.newBuilder().setCode1(622).build())
+              .build(),
+          )
+          val input = client.inputStream
+          while (!client.isClosed) {
+            val frame = com.example.remote.protocol.DelimitedStreamHelper.readDelimitedBytes(input) ?: break
+            val msg = com.example.proto.remote.RemoteMessage.parseFrom(frame)
+            if (msg.hasRemoteKeyInject()) {
+              receivedKeys.add(msg.remoteKeyInject.keyCode)
+              keysLatch.countDown()
+            }
+          }
+          client.close()
+        } catch (_: Throwable) {
+        } finally {
+          try { serverSocket.close() } catch (_: Exception) {}
+        }
+      }.apply { start() }
+
+    val client = com.example.remote.protocol.RemoteControlClient(certManager)
+    client.connect("127.0.0.1", serverSocket.localPort)
+    val deadline = System.currentTimeMillis() + 2_000L
+    while (System.currentTimeMillis() < deadline && !client.isConnectionHealthy()) {
+      kotlinx.coroutines.delay(20L)
+    }
+    assertTrue(client.isConnectionHealthy())
+
+    assertTrue(client.injectDeltaKeycodes("ca", "cat"))
+    assertTrue(client.injectDeltaKeycodes("cat", "ca"))
+    assertTrue(keysLatch.await(3, java.util.concurrent.TimeUnit.SECONDS))
+    assertEquals(
+      listOf(
+        com.example.proto.remote.RemoteKeyCode.KEYCODE_T,
+        com.example.proto.remote.RemoteKeyCode.KEYCODE_DEL,
+      ),
+      receivedKeys.toList(),
+    )
+    assertEquals(
+      "Spider-Man's \"Home\"...",
+      com.example.remote.protocol.RemoteControlClient.normalizeForTvKeycodes("Spider–Man’s “Home”…"),
+    )
+
+    client.disconnect()
+    serverThread.join(1_500L)
+  }
+
+  @Test
+  fun `buildUrlInjectionPlan builds native TV app intents for youtu be, shorts, and OTT URLs`() {
+    val ytShortPlan =
+      com.example.remote.data.TvAppShortcuts.buildUrlInjectionPlan("https://youtu.be/dQw4w9WgXcQ")
+    assertTrue(ytShortPlan.nativeCandidates.contains("vnd.youtube://dQw4w9WgXcQ"))
+    assertTrue(
+      ytShortPlan.nativeCandidates.any {
+        it.contains("com.google.android.youtube.tv") && it.contains("dQw4w9WgXcQ")
+      }
+    )
+    assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", ytShortPlan.browserFallback)
+
+    val shortsPlan =
+      com.example.remote.data.TvAppShortcuts.buildUrlInjectionPlan("https://www.youtube.com/shorts/abc987")
+    assertTrue(shortsPlan.nativeCandidates.contains("vnd.youtube://abc987"))
+
+    val netflixPlan =
+      com.example.remote.data.TvAppShortcuts.buildUrlInjectionPlan("https://www.netflix.com/title/80057281")
+    assertTrue(
+      netflixPlan.nativeCandidates.any {
+        it.contains("com.netflix.ninja") && it.contains("80057281")
+      }
+    )
+    assertEquals("https://www.netflix.com/title/80057281", netflixPlan.browserFallback)
+  }
+
+  @Test
+  fun `injectClipboardContentToTv falls back to native app deep link when TV rejects raw https URL`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val certManager = CertificateManager(app)
+    val serverKeyStore = certManager.ensureClientIdentity()
+    val kmf =
+      javax.net.ssl.KeyManagerFactory.getInstance(
+        javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()
+      ).apply {
+        init(serverKeyStore, "yvtv_remote_keystore_pass".toCharArray())
+      }
+    val trustAll =
+      object : javax.net.ssl.X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+        override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+        override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+      }
+    val serverSslContext =
+      javax.net.ssl.SSLContext.getInstance("TLS").apply {
+        init(kmf.keyManagers, arrayOf<javax.net.ssl.TrustManager>(trustAll), null)
+      }
+    val serverSocket =
+      (serverSslContext.serverSocketFactory.createServerSocket(0) as javax.net.ssl.SSLServerSocket)
+        .apply { needClientAuth = false }
+
+    val receivedLinks = java.util.Collections.synchronizedList(mutableListOf<String>())
+    val deepLinkLatch = java.util.concurrent.CountDownLatch(1)
+
+    val serverThread =
+      Thread {
+        try {
+          val client = serverSocket.accept() as javax.net.ssl.SSLSocket
+          client.startHandshake()
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+            client.outputStream,
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteConfigure(com.example.proto.remote.RemoteConfigure.newBuilder().setCode1(622).build())
+              .build(),
+          )
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+            client.outputStream,
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteStart(com.example.proto.remote.RemoteStart.newBuilder().setStarted(true).build())
+              .build(),
+          )
+          val input = client.inputStream
+          while (!client.isClosed) {
+            val frame = com.example.remote.protocol.DelimitedStreamHelper.readDelimitedBytes(input) ?: break
+            val msg = com.example.proto.remote.RemoteMessage.parseFrom(frame)
+            if (msg.hasRemoteAppLinkLaunchRequest()) {
+              val link = msg.remoteAppLinkLaunchRequest.appLink
+              receivedLinks.add(link)
+              val reject = link.startsWith("https://youtu.be/")
+              com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+                client.outputStream,
+                com.example.proto.remote.RemoteMessage.newBuilder()
+                  .setRemoteError(
+                    com.example.proto.remote.RemoteError.newBuilder()
+                      .setValue(reject)
+                      .setMessage(msg)
+                      .build()
+                  )
+                  .build(),
+              )
+              if (link.startsWith("vnd.youtube://")) {
+                deepLinkLatch.countDown()
+              }
+            }
+          }
+          client.close()
+        } catch (_: Throwable) {
+        } finally {
+          try { serverSocket.close() } catch (_: Exception) {}
+        }
+      }.apply { start() }
+
+    fun pumpMainLooperUntil(timeoutMs: Long = 5_000L, condition: () -> Boolean): Boolean {
+      val mainLooperShadow = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+      val deadline = System.currentTimeMillis() + timeoutMs
+      while (System.currentTimeMillis() < deadline) {
+        mainLooperShadow.idle()
+        if (condition()) return true
+        Thread.sleep(25L)
+        mainLooperShadow.idleFor(java.time.Duration.ofMillis(25))
+      }
+      mainLooperShadow.idle()
+      return condition()
+    }
+
+    val viewModel = com.example.remote.ui.RemoteViewModel(app)
+    viewModel.connectManualIp("127.0.0.1", serverSocket.localPort, "Living Room TV")
+    assertTrue(
+      pumpMainLooperUntil {
+        viewModel.uiState.value.connectionStatus is com.example.remote.ui.ConnectionStatus.Connected
+      }
+    )
+
+    viewModel.injectClipboardContentToTv("https://youtu.be/dQw4w9WgXcQ")
+    assertTrue(
+      pumpMainLooperUntil {
+        receivedLinks.contains("https://youtu.be/dQw4w9WgXcQ") &&
+          receivedLinks.contains("vnd.youtube://dQw4w9WgXcQ")
+      }
+    )
+    assertTrue(deepLinkLatch.count == 0L)
+
+    viewModel.disconnect()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    serverThread.join(1_500L)
   }
 }
 

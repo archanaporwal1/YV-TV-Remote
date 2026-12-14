@@ -134,6 +134,7 @@ fun ConnectionHubView(
   onConnectDiscoveredTv: (DiscoveredTv) -> Unit,
   onSaveDiscoveredTv: (DiscoveredTv) -> Unit,
   onRepairConnection: (ConnectionStatus.Error) -> Unit = {},
+  onRetryConnection: (() -> Unit)? = null,
   isDarkTheme: Boolean = true,
   onToggleDarkLight: () -> Unit = {},
   onOpenLegalTopic: (LegalHelpTopic) -> Unit = {},
@@ -263,15 +264,19 @@ fun ConnectionHubView(
           latencyMs = uiState.connectionLatencyMs,
           isWifiConnected = uiState.isWifiConnected,
           onRetryConnection = { errorState ->
-            errorState.targetIp?.let { ip ->
-              onConnectDiscoveredTv(
-                DiscoveredTv(
-                  serviceName = errorState.targetName ?: ip,
-                  displayName = errorState.targetName ?: ip,
-                  ipAddress = ip,
-                  port = errorState.targetPort,
+            if (onRetryConnection != null) {
+              onRetryConnection()
+            } else {
+              errorState.targetIp?.let { ip ->
+                onConnectDiscoveredTv(
+                  DiscoveredTv(
+                    serviceName = errorState.targetName ?: ip,
+                    displayName = errorState.targetName ?: ip,
+                    ipAddress = ip,
+                    port = errorState.targetPort,
+                  )
                 )
-              )
+              }
             }
           },
           onRepairConnection = onRepairConnection,

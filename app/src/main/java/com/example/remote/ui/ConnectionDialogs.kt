@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -40,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -48,6 +50,22 @@ import com.example.remote.data.SavedTvConnection
 import com.example.remote.data.UserProfile
 import com.example.remote.protocol.RemoteControlClient
 import com.example.ui.theme.JetBrainsMonoFamily
+
+internal fun isValidTvHostInput(input: String): Boolean {
+  val trimmed = input.trim()
+  if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return false
+  if (trimmed.all { it.isDigit() || it == '.' }) {
+    val parts = trimmed.split('.')
+    if (parts.size != 4) return false
+    return parts.all { part ->
+      part.isNotEmpty() && part.length <= 3 && part.toIntOrNull()?.let { it in 0..255 } == true
+    }
+  }
+  return !trimmed.startsWith('.') && !trimmed.endsWith('.') && trimmed.none { it == '/' || it == ':' }
+}
+
+internal fun isValidPortInput(portText: String): Boolean =
+  portText.toIntOrNull()?.let { it in 1..65535 } == true
 
 @Composable
 fun PairingPinDialog(
@@ -95,6 +113,7 @@ fun PairingPinDialog(
           },
           label = { Text("6-Character Hex PIN") },
           placeholder = { Text("e.g. A4F92C") },
+          supportingText = { Text("${pin.length}/6 hex characters") },
           singleLine = true,
           textStyle =
             MaterialTheme.typography.headlineSmall.copy(
@@ -105,6 +124,15 @@ fun PairingPinDialog(
             KeyboardOptions(
               capitalization = KeyboardCapitalization.Characters,
               keyboardType = KeyboardType.Ascii,
+              imeAction = ImeAction.Done,
+            ),
+          keyboardActions =
+            KeyboardActions(
+              onDone = {
+                if (isValidPin && !pairingState.isSubmitting) {
+                  onSubmitPin(pin, customName)
+                }
+              }
             ),
           colors = dialogFieldColors(),
           modifier = Modifier.fillMaxWidth().testTag("pairing_pin_input"),
@@ -116,6 +144,15 @@ fun PairingPinDialog(
           label = { Text("Save TV As") },
           placeholder = { Text("Living Room TV") },
           singleLine = true,
+          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+          keyboardActions =
+            KeyboardActions(
+              onDone = {
+                if (isValidPin && !pairingState.isSubmitting) {
+                  onSubmitPin(pin, customName)
+                }
+              }
+            ),
           colors = dialogFieldColors(),
           modifier = Modifier.fillMaxWidth().testTag("pairing_custom_name_input"),
         )
@@ -177,7 +214,11 @@ fun ManualIpDialog(
   var ip by remember { mutableStateOf("") }
   var portText by remember { mutableStateOf(RemoteControlClient.DEFAULT_REMOTE_PORT.toString()) }
   var customName by remember { mutableStateOf("") }
-  val isIpValid = ip.trim().isNotEmpty()
+  val isIpValid = isValidTvHostInput(ip)
+  val isPortValid = isValidPortInput(portText)
+  val showIpError = ip.isNotBlank() && !isIpValid
+  val showPortError = portText.isNotBlank() && !isPortValid
+  val canConnect = isIpValid && isPortValid
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -207,8 +248,15 @@ fun ManualIpDialog(
           onValueChange = { ip = it },
           label = { Text("TV IPv4 Address") },
           placeholder = { Text("192.168.1.42") },
+          isError = showIpError,
+          supportingText =
+            if (showIpError) {
+              { Text("Enter a valid local IPv4 address (e.g. 192.168.1.42)") }
+            } else {
+              null
+            },
           singleLine = true,
-          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
           colors = dialogFieldColors(),
           modifier = Modifier.fillMaxWidth().testTag("manual_ip_input"),
         )
@@ -217,8 +265,15 @@ fun ManualIpDialog(
             value = portText,
             onValueChange = { portText = it.filter(Char::isDigit).take(5) },
             label = { Text("Port") },
+            isError = showPortError,
+            supportingText =
+              if (showPortError) {
+                { Text("1–65535") }
+              } else {
+                null
+              },
             singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
             colors = dialogFieldColors(),
             modifier = Modifier.weight(0.38f).testTag("manual_port_input"),
           )
@@ -228,6 +283,16 @@ fun ManualIpDialog(
             label = { Text("TV Nickname") },
             placeholder = { Text("Bedroom TV") },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions =
+              KeyboardActions(
+                onDone = {
+                  if (canConnect) {
+                    val port = portText.toIntOrNull() ?: RemoteControlClient.DEFAULT_REMOTE_PORT
+                    onConnect(ip.trim(), port, customName.trim())
+                  }
+                }
+              ),
             colors = dialogFieldColors(),
             modifier = Modifier.weight(0.62f).testTag("manual_name_input"),
           )
@@ -240,7 +305,7 @@ fun ManualIpDialog(
           val port = portText.toIntOrNull() ?: RemoteControlClient.DEFAULT_REMOTE_PORT
           onConnect(ip.trim(), port, customName.trim())
         },
-        enabled = isIpValid,
+        enabled = canConnect,
         modifier = Modifier.testTag("manual_connect_button"),
       ) {
         Text("Connect", maxLines = 1, softWrap = false)
@@ -274,6 +339,9 @@ fun SaveOrEditTvDialog(
   var ip by remember { mutableStateOf(initialIp) }
   var portText by remember { mutableStateOf(initialPort.toString()) }
   var selectedProfileId by remember { mutableStateOf(initialProfileId) }
+  val isAddressValid = !allowEditAddress || (isValidTvHostInput(ip) && isValidPortInput(portText))
+  val showIpError = allowEditAddress && ip.isNotBlank() && !isValidTvHostInput(ip)
+  val showPortError = allowEditAddress && portText.isNotBlank() && !isValidPortInput(portText)
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -294,6 +362,20 @@ fun SaveOrEditTvDialog(
           label = { Text("Custom TV Name") },
           placeholder = { Text("Living Room OLED") },
           singleLine = true,
+          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+          keyboardActions =
+            KeyboardActions(
+              onDone = {
+                if (isAddressValid) {
+                  onSave(
+                    name.trim().ifEmpty { initialName },
+                    ip.trim().ifEmpty { initialIp },
+                    portText.toIntOrNull() ?: initialPort,
+                    selectedProfileId,
+                  )
+                }
+              }
+            ),
           colors = dialogFieldColors(),
           modifier = Modifier.fillMaxWidth().testTag("save_tv_name_input"),
         )
@@ -303,6 +385,13 @@ fun SaveOrEditTvDialog(
               value = ip,
               onValueChange = { ip = it },
               label = { Text("IPv4 Address") },
+              isError = showIpError,
+              supportingText =
+                if (showIpError) {
+                  { Text("Invalid IPv4 address") }
+                } else {
+                  null
+                },
               singleLine = true,
               colors = dialogFieldColors(),
               modifier = Modifier.weight(0.65f).testTag("edit_tv_ip_input"),
@@ -311,8 +400,15 @@ fun SaveOrEditTvDialog(
               value = portText,
               onValueChange = { portText = it.filter(Char::isDigit).take(5) },
               label = { Text("Port") },
+              isError = showPortError,
+              supportingText =
+                if (showPortError) {
+                  { Text("1–65535") }
+                } else {
+                  null
+                },
               singleLine = true,
-              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
               colors = dialogFieldColors(),
               modifier = Modifier.weight(0.35f).testTag("edit_tv_port_input"),
             )
@@ -355,6 +451,7 @@ fun SaveOrEditTvDialog(
             selectedProfileId,
           )
         },
+        enabled = isAddressValid,
         modifier = Modifier.testTag("save_tv_confirm_button"),
       ) {
         Text("Save TV", maxLines = 1, softWrap = false)

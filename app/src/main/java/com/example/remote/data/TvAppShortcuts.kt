@@ -536,8 +536,49 @@ object TvAppShortcuts {
   private val webTlds = setOf("com", "org", "net", "tv", "in", "io", "co", "app", "video", "live", "watch", "me")
   private val tvPackageSuffixes = setOf("tv", "app", "in", "video", "live", "watch", "me")
 
+  val customKeyboardOnlyBrands: Set<String> =
+    setOf(
+      "netflix",
+      "prime_video",
+      "hotstar",
+      "jiocinema",
+      "sonyliv",
+      "zee5",
+      "sunnxt",
+      "airtel_xstream",
+      "mx_player",
+      "aha",
+      "apple_tv",
+      "discovery_plus",
+      "max",
+      "hulu",
+      "crunchyroll",
+    )
+
   fun findMetadataPreset(id: String): TvAppShortcut? =
-    all.firstOrNull { it.id == id } ?: popularAddableCatalog.firstOrNull { it.id == id }
+    when (id) {
+      "play_store" ->
+        TvAppShortcut(
+          id = "play_store",
+          name = "Play Store",
+          badge = "PS",
+          appLink = "https://play.google.com/store/apps",
+          accentColor = Color(0xFF01875F),
+          isCustom = true,
+          packageNames = listOf("com.android.vending"),
+          nativeSchemes = listOf("market://search?q="),
+        )
+      "web_search" ->
+        TvAppShortcut(
+          id = "web_search",
+          name = "TV Browser",
+          badge = "WEB",
+          appLink = "https://www.google.com",
+          accentColor = Color(0xFF4285F4),
+          isCustom = true,
+        )
+      else -> all.firstOrNull { it.id == id } ?: popularAddableCatalog.firstOrNull { it.id == id }
+    }
 
   fun isPackageIdentifier(input: String): Boolean {
     val trimmed = input.trim()
@@ -763,6 +804,8 @@ object TvAppShortcuts {
         "discovery_plus" -> "https://www.discoveryplus.com/search?q=$encoded"
         "max" -> "https://play.max.com/search?q=$encoded"
         "hulu" -> "https://www.hulu.com/search?q=$encoded"
+        "play_store" -> "https://play.google.com/store/search?q=$encoded&c=apps"
+        "web_search" -> "https://www.google.com/search?q=$encoded"
         else -> {
           val normalizedBase = normalizeAppLink(shortcut.appLink)
           val baseUri = runCatching { Uri.parse(normalizedBase) }.getOrNull()
@@ -786,6 +829,7 @@ object TvAppShortcuts {
       when (brandKey) {
         "youtube" -> listOf("vnd.youtube://results?search_query=$encoded")
         "spotify" -> listOf("spotify:search:$encoded")
+        "play_store" -> listOf("market://search?q=$encoded&c=apps")
         else -> emptyList()
       }
 

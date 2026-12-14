@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -62,18 +64,32 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.proto.remote.RemoteKeyCode
 
+data class QuickTvSearchTarget(
+  val id: String,
+  val label: String,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SmartSearchSheet(
   draft: String,
   isTvKeyboardOpen: Boolean,
   activeTvAppLabel: String,
+  quickSearchTargets: List<QuickTvSearchTarget> =
+    listOf(
+      QuickTvSearchTarget("youtube", "YouTube"),
+      QuickTvSearchTarget("play_store", "Play Store"),
+      QuickTvSearchTarget("web_search", "TV Browser"),
+    ),
   onDraftChange: (String) -> Unit,
   onPasteFromClipboard: (String) -> Unit,
   onSubmitSearch: () -> Unit,
   onSendTvSearchKey: () -> Unit,
   onGlobalSearchWithQuery: () -> Unit = onSendTvSearchKey,
   onSearchInYouTube: () -> Unit = onSubmitSearch,
+  onSearchInTargetApp: (String) -> Unit = { id ->
+    if (id == "youtube") onSearchInYouTube() else onGlobalSearchWithQuery()
+  },
   onSendTunnelKey: (RemoteKeyCode) -> Unit = {},
   onDismiss: () -> Unit,
 ) {
@@ -144,8 +160,10 @@ fun SmartSearchSheet(
                     "Typing live into $activeTvAppLabel on TV"
                   isTvKeyboardOpen ->
                     "Live TV keyboard active • Typing straight to TV"
+                  activeTvAppLabel.isNotBlank() ->
+                    "Search $activeTvAppLabel or any TV app directly"
                   else ->
-                    "Type directly to TV • No single-letter TV clicking"
+                    "Type directly to TV • Works across TV apps & browser"
                 },
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -293,37 +311,48 @@ fun SmartSearchSheet(
       }
 
       AnimatedVisibility(visible = draft.isNotBlank()) {
-        Row(
+        LazyRow(
           modifier = Modifier.fillMaxWidth().testTag("tv_search_direct_targets_row"),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          OutlinedButton(
-            onClick = onGlobalSearchWithQuery,
-            shape = RoundedCornerShape(14.dp),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-            modifier = Modifier.weight(1f).height(48.dp).testTag("tv_search_global_launch_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Public,
-              contentDescription = null,
-              modifier = Modifier.size(17.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text("Global Search", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+          item(key = "global_search") {
+            OutlinedButton(
+              onClick = onGlobalSearchWithQuery,
+              shape = RoundedCornerShape(14.dp),
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+              modifier = Modifier.height(48.dp).testTag("tv_search_global_launch_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Public,
+                contentDescription = null,
+                modifier = Modifier.size(17.dp),
+              )
+              Spacer(Modifier.width(6.dp))
+              Text("Global Search", maxLines = 1, softWrap = false)
+            }
           }
-          OutlinedButton(
-            onClick = onSearchInYouTube,
-            shape = RoundedCornerShape(14.dp),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-            modifier = Modifier.weight(1f).height(48.dp).testTag("tv_search_youtube_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.PlayCircleOutline,
-              contentDescription = null,
-              modifier = Modifier.size(17.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text("YouTube", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+          items(quickSearchTargets, key = { it.id }) { target ->
+            val tag =
+              if (target.id == "youtube") "tv_search_youtube_button"
+              else "tv_search_target_${target.id}"
+            OutlinedButton(
+              onClick = {
+                if (target.id == "youtube") onSearchInYouTube() else onSearchInTargetApp(target.id)
+              },
+              shape = RoundedCornerShape(14.dp),
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+              modifier = Modifier.height(48.dp).testTag(tag),
+            ) {
+              Icon(
+                imageVector =
+                  if (target.id == "web_search") Icons.Rounded.Public
+                  else Icons.Rounded.PlayCircleOutline,
+                contentDescription = null,
+                modifier = Modifier.size(17.dp),
+              )
+              Spacer(Modifier.width(6.dp))
+              Text(target.label, maxLines = 1, softWrap = false)
+            }
           }
         }
       }

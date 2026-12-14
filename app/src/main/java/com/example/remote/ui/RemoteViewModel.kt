@@ -140,6 +140,7 @@ data class RemoteUiState(
   val isTvKeyboardOpen: Boolean = false,
   val tvSearchDraft: String = "",
   val activeTvAppLabel: String = "",
+  val activeTvPackage: String = "",
   val tvVolumeState: TvVolumeState = TvVolumeState(),
   val voiceState: VoiceInputUiState = VoiceInputUiState(),
   val statusBannerMessage: String? = null,
@@ -193,6 +194,8 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   @Volatile private var liveSearchOpenedAtMs: Long = 0L
   @Volatile private var latestDesiredSearchDraft: String = ""
   @Volatile private var liveKeycodeInjectedDraft: String = ""
+  @Volatile private var autoOpenedByTvIme: Boolean = false
+  @Volatile private var dismissedImeFieldCounter: Int? = null
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
   private var hasSeenInitialNetworkCallback = false
   private var sawWifiLost = false
@@ -223,6 +226,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     observeActiveTvAppLabel()
     observeTvVolumeState()
     observeTvKeyboardState()
+    observeImeShowEvents()
     observeDetectedTvApps()
     registerNetworkCallback()
     probeSavedTvsReachability()
@@ -256,6 +260,11 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(activeTvAppLabel = appLabel) }
       }
     }
+    viewModelScope.launch(safeCoroutineHandler) {
+      remoteClient.activeTvPackage.collect { pkg ->
+        _uiState.update { it.copy(activeTvPackage = pkg) }
+      }
+    }
   }
 
   private fun observeTvVolumeState() {
@@ -280,8 +289,46 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
           remoteClient.tvImeFieldText.value != latestDesiredSearchDraft
         ) {
           enqueueLiveSearchSync()
+        } else if (wasOpen && !open) {
+          dismissedImeFieldCounter = null
+          if (autoOpenedByTvIme && state.showSearchSheet && state.tvSearchDraft.isBlank()) {
+            autoOpenedByTvIme = false
+            _uiState.update { it.copy(showSearchSheet = false, tvSearchDraft = "") }
+          }
         }
         wasOpen = open
+      }
+    }
+  }
+
+  private fun observeImeShowEvents() {
+    viewModelScope.launch(safeCoroutineHandler) {
+      remoteClient.imeShowEvents.collect { signal ->
+        if (signal.isExplicitShowRequest) {
+          dismissedImeFieldCounter = null
+        }
+        val state = _uiState.value
+        val canAutoPopout =
+          isAppInForeground &&
+            state.connectionStatus is ConnectionStatus.Connected &&
+            !state.showWelcomeScreen &&
+            !state.showConnectionHub &&
+            !state.showSettingsSheet &&
+            !state.showCustomizeUiSheet &&
+            !state.showOttAppsSheet &&
+            !state.voiceState.showVoiceSheet &&
+            !state.showSearchSheet
+        if (
+          canAutoPopout &&
+          (signal.isExplicitShowRequest || dismissedImeFieldCounter != signal.fieldCounter)
+        ) {
+          liveSearchSyncJob?.cancel()
+          latestDesiredSearchDraft = ""
+          liveKeycodeInjectedDraft = ""
+          autoOpenedByTvIme = true
+          liveSearchOpenedAtMs = System.currentTimeMillis()
+          _uiState.update { it.copy(showSearchSheet = true, tvSearchDraft = "") }
+        }
       }
     }
   }
@@ -1712,9 +1759,13 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     latestDesiredSearchDraft = ""
     liveKeycodeInjectedDraft = ""
     if (show) {
+      autoOpenedByTvIme = false
+      dismissedImeFieldCounter = null
       liveSearchOpenedAtMs = System.currentTimeMillis()
       _uiState.update { it.copy(showSearchSheet = true, tvSearchDraft = "") }
     } else {
+      dismissedImeFieldCounter = remoteClient.currentImeFieldCounter()
+      autoOpenedByTvIme = false
       _uiState.update { it.copy(showSearchSheet = false, tvSearchDraft = "") }
     }
   }
@@ -1747,30 +1798,36 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     liveSearchSyncJob =
       viewModelScope.launch(safeCoroutineHandler) {
         searchSyncMutex.withLock {
-          while (
-            _uiState.value.showSearchSheet &&
-            (liveKeycodeInjectedDraft != latestDesiredSearchDraft ||
-              (remoteClient.isTvKeyboardOpen.value &&
-                remoteClient.tvImeFieldText.value != latestDesiredSearchDraft))
-          ) {
+          while (_uiState.value.showSearchSheet && liveKeycodeInjectedDraft != latestDesiredSearchDraft) {
+            if (remoteClient.isTvKeyboardOpen.value) {
+              delay(18L)
+            }
             val target = latestDesiredSearchDraft
+            val isIme = remoteClient.isTvKeyboardOpen.value
+            val directSent =
+              if (remoteClient.isConnectionHealthy()) {
+                if (isIme) remoteClient.syncLiveTextInput(target)
+                else remoteClient.injectDeltaKeycodes(liveKeycodeInjectedDraft, target)
+              } else {
+                false
+              }
             val ok =
-              sendWithAutoRecovery {
-                if (remoteClient.isTvKeyboardOpen.value) {
-                  val imeOk = remoteClient.syncLiveTextInput(target)
-                  if (imeOk) {
-                    liveKeycodeInjectedDraft = target
+              if (directSent) {
+                true
+              } else {
+                sendWithAutoRecovery(userInitiated = true) {
+                  if (remoteClient.isTvKeyboardOpen.value) {
+                    remoteClient.syncLiveTextInput(target)
+                  } else {
+                    remoteClient.injectDeltaKeycodes(liveKeycodeInjectedDraft, target)
                   }
-                  imeOk
-                } else {
-                  val keyOk = remoteClient.injectDeltaKeycodes(liveKeycodeInjectedDraft, target)
-                  if (keyOk) {
-                    liveKeycodeInjectedDraft = target
-                  }
-                  keyOk
                 }
               }
-            if (!ok) break
+            if (ok) {
+              liveKeycodeInjectedDraft = target
+            } else {
+              break
+            }
           }
         }
       }
@@ -1831,7 +1888,21 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       return
     }
 
+    if (clean.isNotEmpty() && !remoteClient.isTvKeyboardOpen.value) {
+      val state = _uiState.value
+      val activeBrand =
+        OttBrandResolver.resolveBrandKey(
+          packageNames = listOfNotNull(state.activeTvPackage.takeIf { it.isNotBlank() }),
+          name = state.activeTvAppLabel,
+        )
+      if (activeBrand != null && activeBrand in TvAppShortcuts.customKeyboardOnlyBrands) {
+        searchInQuickTvApp(activeBrand, clean)
+        return
+      }
+    }
+
     feedbackManager.trigger(FeedbackCue.CONFIRM_CHIME, _uiState.value.settings)
+    autoOpenedByTvIme = false
     latestDesiredSearchDraft = ""
     val alreadyTypedViaKeycodes = liveKeycodeInjectedDraft.trim() == clean
     liveKeycodeInjectedDraft = ""

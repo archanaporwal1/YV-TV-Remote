@@ -4254,7 +4254,240 @@ class ExampleRobolectricTest {
     org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     serverThread.join(1_500L)
   }
+
+  @Test
+  fun `TV RemoteImeShowRequest auto-opens mobile keyboard and incremental sync avoids stale echo lag`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val certManager = CertificateManager(app)
+    val serverKeyStore = certManager.ensureClientIdentity()
+    val kmf =
+      javax.net.ssl.KeyManagerFactory.getInstance(
+        javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()
+      ).apply {
+        init(serverKeyStore, "yvtv_remote_keystore_pass".toCharArray())
+      }
+    val trustAll =
+      object : javax.net.ssl.X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+        override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+        override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+      }
+    val serverSslContext =
+      javax.net.ssl.SSLContext.getInstance("TLS").apply {
+        init(kmf.keyManagers, arrayOf<javax.net.ssl.TrustManager>(trustAll), null)
+      }
+    val serverSocket =
+      (serverSslContext.serverSocketFactory.createServerSocket(0) as javax.net.ssl.SSLServerSocket)
+        .apply { needClientAuth = false }
+
+    val receivedEdits = java.util.Collections.synchronizedList(mutableListOf<Triple<Int, Int, String>>())
+    val sentAppsAndLinks = java.util.Collections.synchronizedList(mutableListOf<String>())
+    val closeKeyboardTrigger = java.util.concurrent.CountDownLatch(1)
+
+    val serverThread =
+      Thread {
+        try {
+          val client = serverSocket.accept() as javax.net.ssl.SSLSocket
+          client.startHandshake()
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+            client.outputStream,
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteConfigure(com.example.proto.remote.RemoteConfigure.newBuilder().setCode1(639).build())
+              .build(),
+          )
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+            client.outputStream,
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteStart(com.example.proto.remote.RemoteStart.newBuilder().setStarted(true).build())
+              .build(),
+          )
+          // Simulate TV user clicking Search inside TV Browser -> RemoteImeShowRequest arrives
+          Thread.sleep(80L)
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+            client.outputStream,
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteImeShowRequest(
+                com.example.proto.remote.RemoteImeShowRequest.newBuilder()
+                  .setRemoteTextFieldStatus(
+                    com.example.proto.remote.RemoteTextFieldStatus.newBuilder()
+                      .setCounterField(11)
+                      .setValue("")
+                      .build()
+                  )
+                  .build()
+              )
+              .build(),
+          )
+          // Immediately follow with an app-info-only RemoteImeKeyInject (common on Android TV);
+          // must NOT close the newly opened keyboard within grace window.
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+            client.outputStream,
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteImeKeyInject(
+                com.example.proto.remote.RemoteImeKeyInject.newBuilder()
+                  .setAppInfo(
+                    com.example.proto.remote.RemoteAppInfo.newBuilder()
+                      .setCounter(4)
+                      .setAppPackage("com.tv.browser")
+                      .setLabel("TV Browser")
+                      .build()
+                  )
+                  .build()
+              )
+              .build(),
+          )
+
+          val input = client.inputStream
+          while (!client.isClosed) {
+            val frame = com.example.remote.protocol.DelimitedStreamHelper.readDelimitedBytes(input) ?: break
+            val msg = com.example.proto.remote.RemoteMessage.parseFrom(frame)
+            if (msg.hasRemoteImeBatchEdit()) {
+              val obj = msg.remoteImeBatchEdit.getEditInfo(0).textFieldStatus
+              receivedEdits.add(Triple(obj.start, obj.end, obj.value))
+              if (obj.value == "a") {
+                // Send stale echo "a" slightly after client moved forward
+                com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+                  client.outputStream,
+                  com.example.proto.remote.RemoteMessage.newBuilder()
+                    .setRemoteImeKeyInject(
+                      com.example.proto.remote.RemoteImeKeyInject.newBuilder()
+                        .setAppInfo(
+                          com.example.proto.remote.RemoteAppInfo.newBuilder()
+                            .setCounter(4)
+                            .setAppPackage("com.tv.browser")
+                            .setLabel("TV Browser")
+                            .build()
+                        )
+                        .setTextFieldStatus(
+                          com.example.proto.remote.RemoteTextFieldStatus.newBuilder()
+                            .setCounterField(11)
+                            .setValue("a")
+                            .build()
+                        )
+                        .build()
+                    )
+                    .build(),
+                )
+              }
+            } else if (msg.hasRemoteKeyInject() &&
+              msg.remoteKeyInject.keyCode == com.example.proto.remote.RemoteKeyCode.KEYCODE_ENTER
+            ) {
+              // Simulate TV switching to Netflix (custom keyboard app with no text field)
+              Thread.sleep(600L)
+              com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+                client.outputStream,
+                com.example.proto.remote.RemoteMessage.newBuilder()
+                  .setRemoteImeKeyInject(
+                    com.example.proto.remote.RemoteImeKeyInject.newBuilder()
+                      .setAppInfo(
+                        com.example.proto.remote.RemoteAppInfo.newBuilder()
+                          .setCounter(5)
+                          .setAppPackage("com.netflix.ninja")
+                          .setLabel("Netflix")
+                          .build()
+                      )
+                      .build()
+                  )
+                  .build(),
+              )
+              closeKeyboardTrigger.countDown()
+            } else if (msg.hasRemoteAppLinkLaunchRequest()) {
+              sentAppsAndLinks.add(msg.remoteAppLinkLaunchRequest.appLink)
+              com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+                client.outputStream,
+                com.example.proto.remote.RemoteMessage.newBuilder()
+                  .setRemoteError(
+                    com.example.proto.remote.RemoteError.newBuilder()
+                      .setValue(false)
+                      .setMessage(msg)
+                      .build()
+                  )
+                  .build(),
+              )
+            }
+          }
+          client.close()
+        } catch (_: Throwable) {
+        } finally {
+          try { serverSocket.close() } catch (_: Exception) {}
+        }
+      }.apply { start() }
+
+    fun pumpMainLooperUntil(timeoutMs: Long = 5_000L, condition: () -> Boolean): Boolean {
+      val mainLooperShadow = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+      val deadline = System.currentTimeMillis() + timeoutMs
+      while (System.currentTimeMillis() < deadline) {
+        mainLooperShadow.idle()
+        if (condition()) return true
+        Thread.sleep(25L)
+        mainLooperShadow.idleFor(java.time.Duration.ofMillis(25))
+      }
+      mainLooperShadow.idle()
+      return condition()
+    }
+
+    val viewModel = com.example.remote.ui.RemoteViewModel(app)
+    viewModel.dismissWelcomeScreen()
+    viewModel.connectManualIp("127.0.0.1", serverSocket.localPort, "Living Room TV")
+    assertTrue(
+      pumpMainLooperUntil {
+        viewModel.uiState.value.connectionStatus is com.example.remote.ui.ConnectionStatus.Connected &&
+          !viewModel.uiState.value.showConnectionHub
+      }
+    )
+
+    // 1. Clicking Search on TV Browser auto-opens mobile SmartSearchSheet!
+    assertTrue(
+      pumpMainLooperUntil {
+        viewModel.uiState.value.isTvKeyboardOpen && viewModel.uiState.value.showSearchSheet
+      }
+    )
+
+    // 2. Incremental live edits send only the suffix delta without replacing from 0
+    viewModel.onSearchDraftChanged("a")
+    assertTrue(pumpMainLooperUntil { receivedEdits.any { it.third == "a" } })
+    viewModel.onSearchDraftChanged("ab")
+    assertTrue(pumpMainLooperUntil { receivedEdits.any { it == Triple(1, 1, "b") } })
+
+    // 3. Submit switches TV to Netflix; submitting inside Netflix routes directly to Netflix Search
+    viewModel.submitTvSearch("ab")
+    assertTrue(closeKeyboardTrigger.await(4, java.util.concurrent.TimeUnit.SECONDS))
+    assertTrue(
+      pumpMainLooperUntil {
+        !viewModel.uiState.value.isTvKeyboardOpen &&
+          viewModel.uiState.value.activeTvPackage == "com.netflix.ninja"
+      }
+    )
+    viewModel.openSearchSheet(true)
+    viewModel.submitTvSearch("stranger things")
+    assertTrue(
+      pumpMainLooperUntil {
+        sentAppsAndLinks.any {
+          it.contains("com.netflix.ninja") && it.contains("stranger%20things")
+        }
+      }
+    )
+
+    // 4. Play Store and TV Browser quick search plans resolve cleanly
+    val playStorePlan =
+      com.example.remote.data.TvAppShortcuts.buildSearchLaunchPlan(
+        com.example.remote.data.TvAppShortcuts.findMetadataPreset("play_store")!!,
+        "vlc player",
+      )!!
+    assertTrue(playStorePlan.nativeCandidates.contains("market://search?q=vlc%20player&c=apps"))
+    val webPlan =
+      com.example.remote.data.TvAppShortcuts.buildSearchLaunchPlan(
+        com.example.remote.data.TvAppShortcuts.findMetadataPreset("web_search")!!,
+        "weather today",
+      )!!
+    assertEquals("https://www.google.com/search?q=weather%20today", webPlan.browserFallback)
+
+    viewModel.disconnect()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    serverThread.join(1_500L)
+  }
 }
+
 
 
 

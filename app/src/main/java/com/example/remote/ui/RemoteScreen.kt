@@ -102,8 +102,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.proto.remote.RemoteKeyCode
+import com.example.remote.data.OttBrandResolver
 import com.example.remote.data.SavedTvConnection
 import com.example.remote.data.TvAppShortcut
+import com.example.remote.data.TvAppShortcuts
 import com.example.remote.data.UserProfile
 import com.example.remote.discovery.DiscoveredTv
 import com.example.remote.feedback.FeedbackCue
@@ -583,16 +585,51 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
   }
 
   if (uiState.showSearchSheet) {
+    val quickSearchTargets =
+      remember(
+        uiState.activeTvPackage,
+        uiState.activeTvAppLabel,
+        uiState.uiPreferences.enabledShortcutIds,
+        uiState.uiPreferences.customShortcuts,
+      ) {
+        val activeBrand =
+          OttBrandResolver.resolveBrandKey(
+            packageNames = listOfNotNull(uiState.activeTvPackage.takeIf { it.isNotBlank() }),
+            name = uiState.activeTvAppLabel,
+          )
+        val builtList = mutableListOf<QuickTvSearchTarget>()
+        val seenIds = mutableSetOf<String>()
+        fun addTarget(id: String, label: String) {
+          if (seenIds.add(id)) {
+            builtList.add(QuickTvSearchTarget(id = id, label = label))
+          }
+        }
+        if (activeBrand != null) {
+          val activeName =
+            OttBrandResolver.displayNameForBrand(activeBrand)
+              ?: uiState.activeTvAppLabel.ifBlank { activeBrand }
+          addTarget(activeBrand, activeName)
+        }
+        addTarget("youtube", "YouTube")
+        uiState.uiPreferences.enabledShortcuts().forEach { shortcut ->
+          addTarget(shortcut.id, shortcut.name)
+        }
+        addTarget("play_store", "Play Store")
+        addTarget("web_search", "TV Browser")
+        builtList.toList()
+      }
     SmartSearchSheet(
       draft = uiState.tvSearchDraft,
       isTvKeyboardOpen = uiState.isTvKeyboardOpen,
       activeTvAppLabel = uiState.activeTvAppLabel,
+      quickSearchTargets = quickSearchTargets,
       onDraftChange = { viewModel.onSearchDraftChanged(it) },
       onPasteFromClipboard = { clipText -> viewModel.injectClipboardContentToTv(clipText) },
       onSubmitSearch = { viewModel.submitTvSearch() },
       onSendTvSearchKey = { viewModel.triggerGlobalTvSearch("") },
       onGlobalSearchWithQuery = { viewModel.triggerGlobalTvSearch() },
       onSearchInYouTube = { viewModel.searchInQuickTvApp("youtube") },
+      onSearchInTargetApp = { targetId -> viewModel.searchInQuickTvApp(targetId) },
       onSendTunnelKey = { keyCode -> viewModel.sendSearchTunnelKey(keyCode) },
       onDismiss = { viewModel.openSearchSheet(false) },
     )

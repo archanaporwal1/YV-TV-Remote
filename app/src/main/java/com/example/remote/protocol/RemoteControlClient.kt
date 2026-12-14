@@ -108,8 +108,17 @@ class RemoteControlClient(
     _sessionTransitions.tryEmit(event)
   }
 
+  data class ImeShowSignal(
+    val fieldCounter: Int,
+    val appPackage: String,
+    val isExplicitShowRequest: Boolean,
+  )
+
   private val _activeTvAppLabel = MutableStateFlow("")
   val activeTvAppLabel: StateFlow<String> = _activeTvAppLabel.asStateFlow()
+
+  private val _activeTvPackage = MutableStateFlow("")
+  val activeTvPackage: StateFlow<String> = _activeTvPackage.asStateFlow()
 
   private val _volumeState = MutableStateFlow(TvVolumeState())
   val volumeState: StateFlow<TvVolumeState> = _volumeState.asStateFlow()
@@ -129,6 +138,9 @@ class RemoteControlClient(
   private val _tvImeFieldText = MutableStateFlow("")
   val tvImeFieldText: StateFlow<String> = _tvImeFieldText.asStateFlow()
 
+  private val _imeShowEvents = MutableSharedFlow<ImeShowSignal>(extraBufferCapacity = 16)
+  val imeShowEvents: SharedFlow<ImeShowSignal> = _imeShowEvents.asSharedFlow()
+
   private val writeMutex = Mutex()
   private val pingCheckMutex = Mutex()
   private val appLinkLaunchMutex = Mutex()
@@ -146,6 +158,13 @@ class RemoteControlClient(
   @Volatile private var activeImeCounter: Int = 0
   @Volatile private var activeImeFieldCounter: Int = 0
   @Volatile private var activeTvFieldTextLength: Int = 0
+  @Volatile private var lastSyncedFieldCounter: Int = -1
+  @Volatile private var lastSyncedText: String = ""
+  @Volatile private var lastBatchEditSentAtMs: Long = 0L
+  @Volatile private var lastBatchEditFieldCounter: Int = -1
+  @Volatile private var lastImeShowRequestAtMs: Long = 0L
+  @Volatile private var imeShowPendingAppInfo: Boolean = false
+  @Volatile private var lastImeAppPackage: String = ""
   @Volatile var lastLaunchedPackage: String? = null
     private set
   @Volatile var lastServerCertFingerprintSha256: String? = null
@@ -158,6 +177,8 @@ class RemoteControlClient(
   private val pingPongSignal = java.util.concurrent.atomic.AtomicReference<CompletableDeferred<Boolean>?>(null)
 
   fun currentSessionGeneration(): Long = sessionGenerationCounter.get()
+
+  fun currentImeFieldCounter(): Int = activeImeFieldCounter
 
   fun supportsActivePingCheck(): Boolean = serverSendsPings || serverAnswersClientPings
 
@@ -508,37 +529,89 @@ class RemoteControlClient(
             val imeInject = message.remoteImeKeyInject
             val appInfo = imeInject.appInfo
             activeImeCounter = appInfo.counter
-            if (imeInject.hasTextFieldStatus()) {
-              val fieldStatus = imeInject.textFieldStatus
-              activeImeFieldCounter = fieldStatus.counterField
-              val tvVal = fieldStatus.value.orEmpty()
-              activeTvFieldTextLength = tvVal.length
-              _tvImeFieldText.value = tvVal
-              _isTvKeyboardOpen.value = true
-            } else {
-              activeTvFieldTextLength = 0
-              _tvImeFieldText.value = ""
-              _isTvKeyboardOpen.value = false
-            }
             val appPkg = appInfo.appPackage.trim()
             val appLbl = appInfo.label.trim()
+            val prevAppPkg = lastImeAppPackage
+            if (appPkg.isNotEmpty()) {
+              lastImeAppPackage = appPkg
+              _activeTvPackage.value = appPkg
+              _detectedTvApp.tryEmit(DetectedTvAppSignal(packageName = appPkg, label = appLbl))
+            }
             if (appLbl.isNotEmpty()) {
               _activeTvAppLabel.value = appLbl
             }
-            if (appPkg.isNotEmpty()) {
-              _detectedTvApp.tryEmit(DetectedTvAppSignal(packageName = appPkg, label = appLbl))
+            if (imeInject.hasTextFieldStatus()) {
+              imeShowPendingAppInfo = false
+              val wasOpen = _isTvKeyboardOpen.value
+              val fieldStatus = imeInject.textFieldStatus
+              val prevFieldCounter = activeImeFieldCounter
+              activeImeFieldCounter = fieldStatus.counterField
+              val tvVal = fieldStatus.value.orEmpty()
+              val nowMs = System.currentTimeMillis()
+              val isStaleEcho =
+                fieldStatus.counterField == lastBatchEditFieldCounter &&
+                  (nowMs - lastBatchEditSentAtMs) < 450L &&
+                  tvVal != lastSyncedText &&
+                  lastSyncedText.startsWith(tvVal)
+              if (!isStaleEcho) {
+                activeTvFieldTextLength = tvVal.length
+                _tvImeFieldText.value = tvVal
+                if (prevFieldCounter != fieldStatus.counterField) {
+                  lastSyncedFieldCounter = -1
+                  lastSyncedText = ""
+                }
+              }
+              _isTvKeyboardOpen.value = true
+              if (!wasOpen) {
+                _imeShowEvents.tryEmit(
+                  ImeShowSignal(
+                    fieldCounter = fieldStatus.counterField,
+                    appPackage = appPkg,
+                    isExplicitShowRequest = false,
+                  )
+                )
+              }
+            } else {
+              val withinShowGrace =
+                imeShowPendingAppInfo &&
+                  (System.currentTimeMillis() - lastImeShowRequestAtMs) < 550L &&
+                  (appPkg.isEmpty() || prevAppPkg.isEmpty() || appPkg == prevAppPkg)
+              if (withinShowGrace) {
+                imeShowPendingAppInfo = false
+              } else {
+                imeShowPendingAppInfo = false
+                activeTvFieldTextLength = 0
+                _tvImeFieldText.value = ""
+                lastSyncedFieldCounter = -1
+                lastSyncedText = ""
+                _isTvKeyboardOpen.value = false
+              }
             }
           }
           message.hasRemoteImeShowRequest() -> {
             val showReq = message.remoteImeShowRequest
+            lastImeShowRequestAtMs = System.currentTimeMillis()
+            imeShowPendingAppInfo = true
             if (showReq.hasRemoteTextFieldStatus()) {
               val fieldStatus = showReq.remoteTextFieldStatus
+              val prevFieldCounter = activeImeFieldCounter
               activeImeFieldCounter = fieldStatus.counterField
               val tvVal = fieldStatus.value.orEmpty()
               activeTvFieldTextLength = tvVal.length
               _tvImeFieldText.value = tvVal
+              if (prevFieldCounter != fieldStatus.counterField) {
+                lastSyncedFieldCounter = -1
+                lastSyncedText = ""
+              }
             }
             _isTvKeyboardOpen.value = true
+            _imeShowEvents.tryEmit(
+              ImeShowSignal(
+                fieldCounter = activeImeFieldCounter,
+                appPackage = lastImeAppPackage,
+                isExplicitShowRequest = true,
+              )
+            )
           }
           message.hasRemoteStart() -> {
             if (_connectionLatencyMs.value == null && connectStartedAtMs > 0L) {
@@ -714,22 +787,37 @@ class RemoteControlClient(
   }
 
   suspend fun syncLiveTextInput(text: String): Boolean {
-    val replaceEnd = activeTvFieldTextLength.coerceAtLeast(0)
+    val fieldCounter = activeImeFieldCounter
+    val canDeltaEdit =
+      lastSyncedFieldCounter == fieldCounter &&
+        activeTvFieldTextLength == lastSyncedText.length &&
+        text.isNotEmpty()
+    val (editStart, editEnd, editValue) =
+      if (canDeltaEdit) {
+        var commonPrefix = 0
+        val minLen = minOf(lastSyncedText.length, text.length)
+        while (commonPrefix < minLen && lastSyncedText[commonPrefix] == text[commonPrefix]) {
+          commonPrefix++
+        }
+        Triple(commonPrefix, lastSyncedText.length, text.substring(commonPrefix))
+      } else {
+        Triple(0, activeTvFieldTextLength.coerceAtLeast(0), text)
+      }
     val editInfo =
       RemoteEditInfo.newBuilder()
         .setInsert(1)
         .setTextFieldStatus(
           RemoteImeObject.newBuilder()
-            .setStart(0)
-            .setEnd(replaceEnd)
-            .setValue(text)
+            .setStart(editStart)
+            .setEnd(editEnd)
+            .setValue(editValue)
             .build()
         )
         .build()
     val batchEdit =
       RemoteImeBatchEdit.newBuilder()
         .setImeCounter(activeImeCounter)
-        .setFieldCounter(activeImeFieldCounter)
+        .setFieldCounter(fieldCounter)
         .addEditInfo(editInfo)
         .build()
     val message =
@@ -738,6 +826,10 @@ class RemoteControlClient(
         .build()
     val sent = sendRemoteMessage(message)
     if (sent) {
+      lastBatchEditSentAtMs = System.currentTimeMillis()
+      lastBatchEditFieldCounter = fieldCounter
+      lastSyncedFieldCounter = fieldCounter
+      lastSyncedText = text
       activeTvFieldTextLength = text.length
       _tvImeFieldText.value = text
     }
@@ -756,13 +848,13 @@ class RemoteControlClient(
     val deleteCount = normPrev.length - commonPrefix
     repeat(deleteCount) {
       if (!sendKey(RemoteKeyCode.KEYCODE_DEL, RemoteDirection.SHORT)) return false
-      if (deleteCount > 1) delay(18L)
+      if (deleteCount > 1) delay(12L)
     }
     val added = normNext.substring(commonPrefix)
     for (idx in added.indices) {
       val sent = sendCharKey(added[idx])
       if (!sent) return false
-      if (added.length > 1 && idx < added.lastIndex) delay(22L)
+      if (added.length > 1 && idx < added.lastIndex) delay(14L)
     }
     return true
   }
@@ -939,6 +1031,7 @@ class RemoteControlClient(
   fun disconnect() {
     teardownSessionOnly()
     _activeTvAppLabel.value = ""
+    _activeTvPackage.value = ""
     _volumeState.value = TvVolumeState()
     emitSessionEvent(SessionEvent.Disconnected)
   }
@@ -952,6 +1045,14 @@ class RemoteControlClient(
     activeImeCounter = 0
     activeImeFieldCounter = 0
     activeTvFieldTextLength = 0
+    lastSyncedFieldCounter = -1
+    lastSyncedText = ""
+    lastBatchEditSentAtMs = 0L
+    lastBatchEditFieldCounter = -1
+    lastImeShowRequestAtMs = 0L
+    imeShowPendingAppInfo = false
+    lastImeAppPackage = ""
+    _activeTvPackage.value = ""
     _tvImeFieldText.value = ""
     _isTvKeyboardOpen.value = false
     pingPongSignal.getAndSet(null)?.complete(false)

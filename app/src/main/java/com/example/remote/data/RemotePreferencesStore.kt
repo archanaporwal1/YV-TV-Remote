@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.core.content.edit
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.RemoteAccentTheme
 import org.json.JSONArray
@@ -150,7 +151,7 @@ class RemotePreferencesStore(context: Context) {
         }
       )
     }
-    prefs.edit().putString(KEY_PROFILES, array.toString()).apply()
+    prefs.edit { putString(KEY_PROFILES, array.toString()) }
   }
 
   fun getActiveProfileId(): String {
@@ -163,7 +164,7 @@ class RemotePreferencesStore(context: Context) {
   }
 
   fun setActiveProfileId(profileId: String) {
-    prefs.edit().putString(KEY_ACTIVE_PROFILE_ID, profileId).apply()
+    prefs.edit { putString(KEY_ACTIVE_PROFILE_ID, profileId) }
   }
 
   fun loadSavedConnections(): List<SavedTvConnection> {
@@ -214,7 +215,7 @@ class RemotePreferencesStore(context: Context) {
         }
       )
     }
-    prefs.edit().putString(KEY_SAVED_TVS, array.toString()).apply()
+    prefs.edit { putString(KEY_SAVED_TVS, array.toString()) }
   }
 
   fun upsertConnection(
@@ -252,10 +253,10 @@ class RemotePreferencesStore(context: Context) {
   fun getLastConnectedTvId(): String? = prefs.getString(KEY_LAST_CONNECTED_TV_ID, null)
 
   fun setLastConnectedTvId(tvId: String?) {
-    prefs.edit().apply {
+    prefs.edit {
       if (tvId == null) remove(KEY_LAST_CONNECTED_TV_ID)
       else putString(KEY_LAST_CONNECTED_TV_ID, tvId)
-    }.apply()
+    }
   }
 
   fun loadSettings(): AppSettings {
@@ -269,13 +270,13 @@ class RemotePreferencesStore(context: Context) {
   }
 
   fun saveSettings(settings: AppSettings) {
-    prefs.edit()
-      .putBoolean(KEY_HAPTICS_ENABLED, settings.hapticsEnabled)
-      .putBoolean(KEY_SOUND_ENABLED, settings.soundEnabled)
-      .putFloat(KEY_SOUND_VOLUME, settings.soundVolume.coerceIn(0f, 1f))
-      .putBoolean(KEY_HARDWARE_VOLUME_KEYS, settings.hardwareVolumeKeysEnabled)
-      .putBoolean(KEY_AUTO_RECONNECT, settings.autoReconnectEnabled)
-      .apply()
+    prefs.edit {
+      putBoolean(KEY_HAPTICS_ENABLED, settings.hapticsEnabled)
+      putBoolean(KEY_SOUND_ENABLED, settings.soundEnabled)
+      putFloat(KEY_SOUND_VOLUME, settings.soundVolume.coerceIn(0f, 1f))
+      putBoolean(KEY_HARDWARE_VOLUME_KEYS, settings.hardwareVolumeKeysEnabled)
+      putBoolean(KEY_AUTO_RECONNECT, settings.autoReconnectEnabled)
+    }
   }
 
   fun loadUiPreferences(): RemoteUiPreferences {
@@ -411,7 +412,7 @@ class RemotePreferencesStore(context: Context) {
         }
         put("customShortcuts", customArray)
       }
-    prefs.edit().putString(KEY_UI_PREFERENCES_JSON, obj.toString()).apply()
+    prefs.edit { putString(KEY_UI_PREFERENCES_JSON, obj.toString()) }
   }
 
   fun loadDetectedTvApps(): List<DetectedTvApp> {
@@ -452,14 +453,14 @@ class RemotePreferencesStore(context: Context) {
         }
       )
     }
-    prefs.edit().putString(KEY_DETECTED_TV_APPS_JSON, array.toString()).apply()
+    prefs.edit { putString(KEY_DETECTED_TV_APPS_JSON, array.toString()) }
   }
 
   fun loadDismissedAutoSyncIds(): Set<String> =
     prefs.getStringSet(KEY_DISMISSED_AUTO_SYNC_IDS, emptySet())?.toSet().orEmpty()
 
   fun saveDismissedAutoSyncIds(ids: Set<String>) {
-    prefs.edit().putStringSet(KEY_DISMISSED_AUTO_SYNC_IDS, ids.toSet()).apply()
+    prefs.edit { putStringSet(KEY_DISMISSED_AUTO_SYNC_IDS, ids.toSet()) }
   }
 
   companion object {

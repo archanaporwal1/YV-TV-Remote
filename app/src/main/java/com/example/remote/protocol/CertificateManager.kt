@@ -20,6 +20,7 @@ import java.security.MessageDigest
 import java.security.Principal
 import java.security.PrivateKey
 import java.security.SecureRandom
+import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.security.interfaces.RSAPublicKey
 import java.util.Date
@@ -309,17 +310,38 @@ class CertificateManager(
   fun createTlsSessionContext(
     tvHost: String? = null,
     enableSessionReuse: Boolean = true,
+    enforcePinnedFingerprint: Boolean = true,
   ): TlsContextResult {
     val normalizedHost = tvHost?.let { SslCredentialsDataStore.normalizeHost(it) }.orEmpty()
-    val keyStore =
+    val pairedCredential =
       if (normalizedHost.isNotEmpty()) {
+        sslCredentialsStore.getPairedCredentialByHostBlocking(normalizedHost)
+      } else {
+        null
+      }
+    val keyStore =
+      if (pairedCredential != null) {
+        loadKeyStoreFromBytes(pairedCredential.pkcs12Bytes)?.also {
+          cachedHostKeyStores[normalizedHost] = it
+        } ?: ensureClientIdentity()
+      } else if (normalizedHost.isNotEmpty()) {
         resolveKeyStoreForHost(normalizedHost) ?: ensureClientIdentity()
       } else {
         ensureClientIdentity()
       }
+    val pinnedFingerprint =
+      if (enforcePinnedFingerprint) {
+        pairedCredential
+          ?.serverCertFingerprintSha256
+          ?.let { SslCredentialsDataStore.normalizeFingerprint(it) }
+          ?.takeIf { it.isNotEmpty() }
+      } else {
+        null
+      }
     val cert = keyStore.getCertificate(KEY_ALIAS) as X509Certificate
     val certFingerprint = runCatching { computeCertFingerprintSha256(cert) }.getOrDefault("")
-    val cacheKey = "${normalizedHost.ifEmpty { "__default__" }}:$certFingerprint"
+    val cacheKey =
+      "${normalizedHost.ifEmpty { "__default__" }}:$certFingerprint:${pinnedFingerprint.orEmpty()}"
     if (enableSessionReuse) {
       cachedTlsContexts[cacheKey]?.let { return it }
     }
@@ -345,7 +367,7 @@ class CertificateManager(
         }
         .toTypedArray()
 
-    val trustManager = ServerCapturingTrustManager()
+    val trustManager = ServerCapturingTrustManager(expectedServerFingerprintSha256 = pinnedFingerprint)
     val sslContext =
       SSLContext.getInstance("TLS").apply {
         init(keyManagers, arrayOf<TrustManager>(trustManager), SecureRandom())
@@ -440,7 +462,19 @@ class CertificateManager(
     }
   }
 
-  class ServerCapturingTrustManager : X509TrustManager {
+  /**
+   * Validates the Android TV Remote Protocol v2 peer TLS leaf certificate (which is self-signed on
+   * local Wi-Fi and cannot chain to public CAs), extracts its RSA public key for PIN verification,
+   * and enforces SHA-256 certificate pinning whenever a paired TV fingerprint is already stored.
+   */
+  class ServerCapturingTrustManager(
+    expectedServerFingerprintSha256: String? = null,
+  ) : X509TrustManager {
+    private val normalizedExpectedFingerprint: String? =
+      expectedServerFingerprintSha256
+        ?.let { SslCredentialsDataStore.normalizeFingerprint(it) }
+        ?.takeIf { it.isNotEmpty() }
+
     @Volatile
     var capturedServerPublicKey: RSAPublicKey? = null
       private set
@@ -450,17 +484,26 @@ class CertificateManager(
       private set
 
     override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-      // Client verification is not performed by the remote client
+      throw CertificateException("Client TLS trust is not supported in remote client mode.")
     }
 
     override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-      val leafCert = chain?.firstOrNull() ?: return
-      val rsaKey = leafCert.publicKey as? RSAPublicKey
-      if (rsaKey != null) {
-        capturedServerPublicKey = rsaKey
+      if (chain.isNullOrEmpty()) {
+        throw CertificateException("TV presented an empty TLS certificate chain.")
       }
-      capturedServerCertFingerprintSha256 =
-        runCatching { computeCertFingerprintSha256(leafCert) }.getOrNull()
+      val leafCert = chain.first()
+      val rsaKey =
+        leafCert.publicKey as? RSAPublicKey
+          ?: throw CertificateException("TV TLS certificate does not use an RSA public key.")
+      val fingerprint = computeCertFingerprintSha256(leafCert)
+      val expected = normalizedExpectedFingerprint
+      if (expected != null && !fingerprint.equals(expected, ignoreCase = true)) {
+        throw CertificateException(
+          "TV TLS certificate fingerprint mismatch (BAD_CERTIFICATE); pairing required."
+        )
+      }
+      capturedServerPublicKey = rsaKey
+      capturedServerCertFingerprintSha256 = fingerprint
     }
 
     override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()

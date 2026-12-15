@@ -9,6 +9,7 @@ import com.example.remote.protocol.CertificateManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -276,7 +277,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `built-in and custom OTT launch plans try native TV app schemes and package launchers before browser fallback`() {
+  fun `built-in and custom OTT launch plans prioritize real Android TV App Links, valid schemes, and market launch`() {
     com.example.remote.data.TvAppShortcuts.all.forEach { shortcut ->
       val plan = com.example.remote.data.TvAppShortcuts.buildLaunchPlan(shortcut)
       assertTrue(
@@ -289,11 +290,18 @@ class ExampleRobolectricTest {
           plan.nativeCandidates.any { it.startsWith("market://launch?id=${shortcut.packageNames.first()}") },
       )
       assertTrue(
-        "Native candidates must never trigger bare http/https/market-details links for ${shortcut.name}",
+        "Native candidates must never trigger Play Store details pages for ${shortcut.name}",
+        plan.nativeCandidates.none { it.startsWith("market://details") },
+      )
+      assertTrue(
+        "Dead mobile scheme guesses must not appear in ${shortcut.name}",
         plan.nativeCandidates.none {
-          it.startsWith("http://") ||
-            it.startsWith("https://") ||
-            it.startsWith("market://details")
+          it == "vnd.youtube.launch://www.youtube.com" ||
+            it == "nflx://www.netflix.com/" ||
+            it == "hotstar://home" ||
+            it == "jiocinema://home" ||
+            it == "sonyliv://home" ||
+            it == "zee5://home"
         },
       )
       assertEquals(shortcut.appLink, plan.browserFallback)
@@ -303,12 +311,19 @@ class ExampleRobolectricTest {
       com.example.remote.data.TvAppShortcuts.buildLaunchPlan(
         com.example.remote.data.TvAppShortcuts.all.first { it.id == "youtube" }
       )
-    assertEquals("vnd.youtube.launch://www.youtube.com", youtubePlan.nativeCandidates.first())
+    assertEquals("https://www.youtube.com", youtubePlan.nativeCandidates.first())
+
+    val primePlan =
+      com.example.remote.data.TvAppShortcuts.buildLaunchPlan(
+        com.example.remote.data.TvAppShortcuts.all.first { it.id == "prime_video" }
+      )
+    assertEquals("https://app.primevideo.com", primePlan.nativeCandidates.first())
 
     val hotstarPlan =
       com.example.remote.data.TvAppShortcuts.buildLaunchPlan(
         com.example.remote.data.TvAppShortcuts.all.first { it.id == "hotstar" }
       )
+    assertEquals("https://www.hotstar.com", hotstarPlan.nativeCandidates.first())
     assertTrue(hotstarPlan.nativeCandidates.contains("market://launch?id=in.startv.hotstar"))
 
     val customNoBrowserOnlyPkg =
@@ -369,7 +384,9 @@ class ExampleRobolectricTest {
       val acceptIndex = java.util.concurrent.atomic.AtomicInteger(0)
 
       val youtube = com.example.remote.data.TvAppShortcuts.all.first { it.id == "youtube" }
-      val plan = com.example.remote.data.TvAppShortcuts.buildLaunchPlan(youtube)
+      val youtubePlan = com.example.remote.data.TvAppShortcuts.buildLaunchPlan(youtube)
+      val netflix = com.example.remote.data.TvAppShortcuts.all.first { it.id == "netflix" }
+      val netflixPlan = com.example.remote.data.TvAppShortcuts.buildLaunchPlan(netflix)
 
       val serverThread =
         Thread {
@@ -395,7 +412,7 @@ class ExampleRobolectricTest {
                 if (msg.hasRemoteAppLinkLaunchRequest()) {
                   val requestedLink = msg.remoteAppLinkLaunchRequest.appLink
                   if (connectionNum == 1) {
-                    // Simulate app installed: TV accepts native candidate silently
+                    // Simulate app installed: TV accepts primary candidate silently
                     installedReceivedLinks.add(requestedLink)
                   } else {
                     // Simulate app missing: reject every non-http native candidate with RemoteError
@@ -430,7 +447,7 @@ class ExampleRobolectricTest {
 
       val client = com.example.remote.protocol.RemoteControlClient(certManager)
 
-      // Connection 1: app IS installed -> must launch natively and NEVER send browser fallback
+      // Connection 1: YouTube IS installed -> sends App Link once cleanly and keeps session healthy
       client.connect("127.0.0.1", serverSocket.localPort)
       var deadline = System.currentTimeMillis() + 5_000L
       while (System.currentTimeMillis() < deadline && !client.isConnectionHealthy()) {
@@ -438,11 +455,10 @@ class ExampleRobolectricTest {
       }
       assertTrue("Expected first connection to be healthy", client.isConnectionHealthy())
 
-      val installedOutcome = client.launchAppWithPlan(plan, errorWaitMs = 150L)
+      val installedOutcome = client.launchAppWithPlan(youtubePlan, errorWaitMs = 150L)
       assertEquals(com.example.remote.protocol.OttLaunchOutcome.LAUNCHED_NATIVE_APP, installedOutcome)
       assertEquals(1, installedReceivedLinks.size)
-      assertEquals("vnd.youtube.launch://www.youtube.com", installedReceivedLinks.first())
-      assertTrue(installedReceivedLinks.none { it.startsWith("https://") })
+      assertEquals("https://www.youtube.com", installedReceivedLinks.first())
       assertTrue("Session must stay healthy after native launch", client.isConnectionHealthy())
       client.disconnect()
 
@@ -454,14 +470,14 @@ class ExampleRobolectricTest {
       }
       assertTrue("Expected second connection to be healthy", client.isConnectionHealthy())
 
-      val fallbackOutcome = client.launchAppWithPlan(plan, errorWaitMs = 150L)
+      val fallbackOutcome = client.launchAppWithPlan(netflixPlan, errorWaitMs = 150L)
       assertEquals(com.example.remote.protocol.OttLaunchOutcome.OPENED_IN_BROWSER, fallbackOutcome)
       assertTrue(
         "Expected server to receive browser fallback URL",
         browserFallbackReceivedLatch.await(2, java.util.concurrent.TimeUnit.SECONDS),
       )
-      assertEquals(plan.nativeCandidates.size + 1, missingReceivedLinks.size)
-      assertEquals(plan.browserFallback, missingReceivedLinks.last())
+      assertEquals(netflixPlan.nativeCandidates.size + 1, missingReceivedLinks.size)
+      assertEquals(netflixPlan.browserFallback, missingReceivedLinks.last())
       assertTrue("Non-fatal RemoteError for missing app must keep session connected", client.isConnectionHealthy())
 
       client.disconnect()
@@ -1477,20 +1493,67 @@ class ExampleRobolectricTest {
     viewModel.onVoiceFinalResult("volume up")
     viewModel.onVoiceFinalResult("open netflix")
     viewModel.onVoiceFinalResult("search stranger things")
-    viewModel.onVoiceFinalResult("blablabla invalid command")
+    viewModel.onVoiceFinalResult("search lofi beats on youtube")
     assertTrue(
       "Expected voice keys and OTT app launch to arrive, got keys=$receivedKeyCodes links=$receivedAppLinks",
       commandsLatch.await(4, java.util.concurrent.TimeUnit.SECONDS),
     )
+    assertTrue(
+      pumpMainLooperUntil {
+        !viewModel.uiState.value.voiceState.isExecuting &&
+          viewModel.uiState.value.voiceState.executedActionLabel != null
+      }
+    )
     assertTrue(receivedKeyCodes.contains(com.example.proto.remote.RemoteKeyCode.KEYCODE_VOLUME_UP))
     assertTrue(receivedKeyCodes.contains(com.example.proto.remote.RemoteKeyCode.KEYCODE_SEARCH))
     assertTrue(receivedAppLinks.any { it.contains("netflix", ignoreCase = true) })
+    assertTrue(receivedAppLinks.any { it.contains("youtube.com/results", ignoreCase = true) && it.contains("lofi", ignoreCase = true) })
+
+    viewModel.onVoiceFinalResult("blablabla invalid command")
     assertEquals("blablabla invalid command", viewModel.uiState.value.voiceState.lastTranscript)
     assertNotNull(viewModel.uiState.value.voiceState.errorMessage)
+    assertNull(viewModel.uiState.value.voiceState.executedActionLabel)
 
     viewModel.disconnect()
     org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     serverThread.join(1_500L)
+  }
+
+  @Test
+  fun `voice commands while disconnected show honest connection error instead of dummy Opening text`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val viewModel = com.example.remote.ui.RemoteViewModel(app)
+    val mainLooperShadow = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+
+    viewModel.onVoiceFinalResult("Open Netflix")
+    mainLooperShadow.idle()
+    val deadline = System.currentTimeMillis() + 3_000L
+    while (System.currentTimeMillis() < deadline && viewModel.uiState.value.voiceState.isExecuting) {
+      mainLooperShadow.idle()
+      Thread.sleep(20L)
+      mainLooperShadow.idleFor(java.time.Duration.ofMillis(20))
+    }
+    mainLooperShadow.idle()
+
+    val voice = viewModel.uiState.value.voiceState
+    assertFalse(voice.isExecuting)
+    assertNull("Disconnected voice launch must NEVER show fake executedActionLabel", voice.executedActionLabel)
+    assertNotNull("Disconnected voice launch must explain TV isn't connected", voice.errorMessage)
+    assertFalse(
+      "Status banner must never show dummy Opening text when disconnected",
+      viewModel.uiState.value.statusBannerMessage.orEmpty().startsWith("Opening "),
+    )
+
+    viewModel.onVoiceFinalResult("Volume up")
+    val deadline2 = System.currentTimeMillis() + 3_000L
+    while (System.currentTimeMillis() < deadline2 && viewModel.uiState.value.voiceState.isExecuting) {
+      mainLooperShadow.idle()
+      Thread.sleep(20L)
+      mainLooperShadow.idleFor(java.time.Duration.ofMillis(20))
+    }
+    mainLooperShadow.idle()
+    assertNull("Disconnected key command must NEVER show fake executedActionLabel", viewModel.uiState.value.voiceState.executedActionLabel)
+    assertNotNull(viewModel.uiState.value.voiceState.errorMessage)
   }
 
   @Test
@@ -2212,12 +2275,14 @@ class ExampleRobolectricTest {
     // Pre-populate encrypted DataStore as if this TV was paired in a previous session
     val certManager = CertificateManager(app, store)
     val serverKeyStore = certManager.ensureClientIdentity()
+    val serverCert = serverKeyStore.getCertificate(CertificateManager.KEY_ALIAS) as java.security.cert.X509Certificate
+    val serverFingerprint = CertificateManager.computeCertFingerprintSha256(serverCert)
     val savedCred =
       certManager.savePairedTvCredential(
         ipAddress = "127.0.0.1",
         controlPort = 6466,
         serverName = "Bedroom Android TV",
-        serverCertFingerprintSha256 = "DEADBEAF00112233445566778899AABBCCDDEEFF00112233445566778899AABB",
+        serverCertFingerprintSha256 = serverFingerprint,
         pairingTokenHash = "PAIRED_SESSION_TOKEN_HASH",
       )
     assertTrue(certManager.hasStoredCredentialForHost("127.0.0.1"))
@@ -3327,16 +3392,18 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `buildLaunchPlan prioritizes detected packages puts leanback intents before market launch and resolves play store urls`() {
+  fun `buildLaunchPlan prioritizes detected packages verified app links and market launch over leanback intents`() {
     val hotstar = com.example.remote.data.TvAppShortcuts.all.first { it.id == "hotstar" }
     val defaultPlan = com.example.remote.data.TvAppShortcuts.buildLaunchPlan(hotstar)
-    val firstLeanbackIdx = defaultPlan.nativeCandidates.indexOfFirst { it.contains("LEANBACK_LAUNCHER") }
+    val firstAppLinkIdx = defaultPlan.nativeCandidates.indexOfFirst { it == "https://www.hotstar.com" }
     val firstMarketIdx = defaultPlan.nativeCandidates.indexOfFirst { it.startsWith("market://launch?id=") }
-    assertTrue("Expected LEANBACK_LAUNCHER intent candidate", firstLeanbackIdx >= 0)
+    val firstLeanbackIdx = defaultPlan.nativeCandidates.indexOfFirst { it.contains("LEANBACK_LAUNCHER") }
+    assertTrue("Expected verified Hotstar App Link candidate", firstAppLinkIdx >= 0)
     assertTrue("Expected market://launch fallback candidate", firstMarketIdx >= 0)
+    assertTrue("Expected LEANBACK_LAUNCHER intent candidate", firstLeanbackIdx >= 0)
     assertTrue(
-      "Expected LEANBACK_LAUNCHER ($firstLeanbackIdx) to precede market://launch ($firstMarketIdx) so Play Store doesn't swallow missing packages",
-      firstLeanbackIdx < firstMarketIdx,
+      "Expected App Link ($firstAppLinkIdx) and market://launch ($firstMarketIdx) to precede LEANBACK_LAUNCHER ($firstLeanbackIdx)",
+      firstAppLinkIdx < firstLeanbackIdx && firstMarketIdx < firstLeanbackIdx,
     )
     assertTrue(
       "Expected corrected in.startv.hotstaronly package variant in hotstar candidates",
@@ -3577,6 +3644,15 @@ class ExampleRobolectricTest {
       "comedy movies",
       (querySearchCmd as com.example.remote.voice.ParsedVoiceCommand.SearchTv).query,
     )
+
+    val searchInYouTubeCmd = com.example.remote.voice.VoiceCommandParser.parse("play lofi beats on YouTube")
+    assertTrue(searchInYouTubeCmd is com.example.remote.voice.ParsedVoiceCommand.SearchInOttApp)
+    assertEquals("youtube", (searchInYouTubeCmd as com.example.remote.voice.ParsedVoiceCommand.SearchInOttApp).shortcut.id)
+    assertEquals("lofi beats", searchInYouTubeCmd.query)
+
+    val playStoreCmd = com.example.remote.voice.VoiceCommandParser.parse("open play store")
+    assertTrue(playStoreCmd is com.example.remote.voice.ParsedVoiceCommand.OpenOttApp)
+    assertEquals("play_store", (playStoreCmd as com.example.remote.voice.ParsedVoiceCommand.OpenOttApp).shortcut.id)
   }
 
   @Test
@@ -4486,8 +4562,98 @@ class ExampleRobolectricTest {
     org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     serverThread.join(1_500L)
   }
+
+  @Test
+  fun `play console release audit verifies manifest permissions, optional hardware features, and app title`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val appName = context.getString(R.string.app_name)
+    assertTrue("Play Store app title must be <= 30 chars", appName.length in 1..30)
+    assertFalse("App title must not be all caps", appName == appName.uppercase())
+
+    val pkgInfo =
+      @Suppress("DEPRECATION")
+      context.packageManager.getPackageInfo(
+        context.packageName,
+        android.content.pm.PackageManager.GET_PERMISSIONS or
+          android.content.pm.PackageManager.GET_CONFIGURATIONS,
+      )
+    val permissions = pkgInfo.requestedPermissions?.toSet().orEmpty()
+    val prohibitedPermissions =
+      setOf(
+        android.Manifest.permission.READ_EXTERNAL_STORAGE,
+        android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.QUERY_ALL_PACKAGES",
+      )
+    prohibitedPermissions.forEach { forbidden ->
+      assertFalse("Manifest must not request $forbidden", forbidden in permissions)
+    }
+
+    val expectedOptionalFeatures =
+      listOf(
+        "android.hardware.microphone",
+        "android.hardware.location",
+        "android.hardware.location.gps",
+        "android.hardware.location.network",
+        "android.hardware.wifi",
+      )
+    val featuresByName = pkgInfo.reqFeatures?.associateBy { it.name }.orEmpty()
+    expectedOptionalFeatures.forEach { featureName ->
+      val info = featuresByName[featureName]
+      assertNotNull("Expected optional uses-feature $featureName in manifest", info)
+      assertEquals(
+        "Hardware feature $featureName must have required=false",
+        0,
+        info!!.flags and android.content.pm.FeatureInfo.FLAG_REQUIRED,
+      )
+    }
+  }
+
+  @Test
+  fun `ServerCapturingTrustManager enforces client rejection, RSA cert validation, and SHA-256 pinning`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val certManager = CertificateManager(context)
+    val ks = certManager.ensureClientIdentity()
+    val cert = ks.getCertificate(CertificateManager.KEY_ALIAS) as java.security.cert.X509Certificate
+    val expectedFp = CertificateManager.computeCertFingerprintSha256(cert)
+
+    val unpinned = CertificateManager.ServerCapturingTrustManager()
+    unpinned.checkServerTrusted(arrayOf(cert), "RSA")
+    assertEquals(expectedFp, unpinned.capturedServerCertFingerprintSha256)
+    assertNotNull(unpinned.capturedServerPublicKey)
+
+    var clientRejected = false
+    try {
+      unpinned.checkClientTrusted(arrayOf(cert), "RSA")
+    } catch (_: java.security.cert.CertificateException) {
+      clientRejected = true
+    }
+    assertTrue("checkClientTrusted must throw CertificateException", clientRejected)
+
+    var emptyRejected = false
+    try {
+      unpinned.checkServerTrusted(emptyArray(), "RSA")
+    } catch (_: java.security.cert.CertificateException) {
+      emptyRejected = true
+    }
+    assertTrue("Empty certificate chain must throw CertificateException", emptyRejected)
+
+    val matchingPin = CertificateManager.ServerCapturingTrustManager(expectedServerFingerprintSha256 = expectedFp)
+    matchingPin.checkServerTrusted(arrayOf(cert), "RSA")
+    assertEquals(expectedFp, matchingPin.capturedServerCertFingerprintSha256)
+
+    val mismatchedPin =
+      CertificateManager.ServerCapturingTrustManager(
+        expectedServerFingerprintSha256 = "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF"
+      )
+    var mismatchRejected = false
+    try {
+      mismatchedPin.checkServerTrusted(arrayOf(cert), "RSA")
+    } catch (_: java.security.cert.CertificateException) {
+      mismatchRejected = true
+    }
+    assertTrue("Mismatched SHA-256 server fingerprint must throw CertificateException", mismatchRejected)
+  }
 }
-
-
-
-

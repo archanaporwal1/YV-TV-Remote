@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.net.toUri
 import com.example.remote.data.CustomOttIconStyle
 import com.example.remote.data.TvAppShortcut
 import com.example.remote.data.TvAppShortcuts
@@ -577,7 +578,7 @@ internal fun extractPackageIdFromInput(input: String): String {
   val trimmed = input.trim()
   if (trimmed.isEmpty()) return ""
   if (TvAppShortcuts.isPackageIdentifier(trimmed)) return trimmed
-  val uri = runCatching { android.net.Uri.parse(trimmed) }.getOrNull() ?: return ""
+  val uri = runCatching { trimmed.toUri() }.getOrNull() ?: return ""
   val scheme = uri.scheme?.lowercase().orEmpty()
   val host = uri.host?.lowercase()?.removePrefix("www.").orEmpty()
   return when {

@@ -72,9 +72,9 @@ jobs:
             KEYPASS="${KEY_PASSWORD:-$PASS}"
             FINAL_ALIAS="${{ steps.keystore.outputs.final_alias }}"
 
-            # Build unsigned release APK so apksigner can sign with any configured key alias
+            # Build unsigned release APK + AAB so apksigner/jarsigner can sign with any configured key alias
             sed -i 's/signingConfig = signingConfigs.getByName("release")//g' app/build.gradle.kts
-            gradle :app:assembleRelease -PAPP_VERSION_CODE="${{ github.run_number }}" -PAPP_VERSION_NAME="${VER}"
+            gradle :app:assembleRelease :app:bundleRelease -PAPP_VERSION_CODE="${{ github.run_number }}" -PAPP_VERSION_NAME="${VER}"
 
             BT="$(find "$SDK_DIR/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
             APK="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
@@ -87,7 +87,19 @@ jobs:
               --out "YV-TV-Remote-v${VER}.apk" \
               aligned.apk
             "$BT/apksigner" verify "YV-TV-Remote-v${VER}.apk"
+
+            AAB="$(find app/build/outputs/bundle/release -name '*.aab' | head -n 1)"
+            cp "$AAB" "YV-TV-Remote-v${VER}.aab"
+            jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
+              -keystore my-upload-key.jks \
+              -storepass "$PASS" \
+              -keypass "$KEYPASS" \
+              "YV-TV-Remote-v${VER}.aab" \
+              "$FINAL_ALIAS"
+            jarsigner -verify "YV-TV-Remote-v${VER}.aab"
+
             echo "APK_PATH=YV-TV-Remote-v${VER}.apk" >> "$GITHUB_ENV"
+            echo "AAB_PATH=YV-TV-Remote-v${VER}.aab" >> "$GITHUB_ENV"
           else
             gradle :app:assembleDebug -PAPP_VERSION_CODE="${{ github.run_number }}" -PAPP_VERSION_NAME="${VER}"
             APK="$(find app/build/outputs/apk/debug -name '*.apk' | head -n 1)"
@@ -95,11 +107,13 @@ jobs:
             echo "APK_PATH=YV-TV-Remote-v${VER}-debug.apk" >> "$GITHUB_ENV"
           fi
 
-      - name: Upload APK artifact
+      - name: Upload APK & Play Bundle artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: yv-tv-remote-apk
-          path: ${{ env.APK_PATH }}
+          name: yv-tv-remote-release
+          path: |
+            ${{ env.APK_PATH }}
+            ${{ env.AAB_PATH }}
 
       - name: Publish GitHub Release
         if: steps.keystore.outputs.has_release_keystore == 'true'
@@ -109,3 +123,4 @@ jobs:
           name: YV TV Remote v${{ env.VER }}
           files: |
             ${{ env.APK_PATH }}
+            ${{ env.AAB_PATH }}

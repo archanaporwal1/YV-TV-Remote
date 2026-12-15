@@ -113,9 +113,11 @@ data class PendingConnectionTarget(
 data class VoiceInputUiState(
   val showVoiceSheet: Boolean = false,
   val isListening: Boolean = false,
+  val isExecuting: Boolean = false,
   val rmsLevel: Float = 0f,
   val partialTranscript: String = "",
   val lastTranscript: String = "",
+  val pendingActionLabel: String? = null,
   val executedActionLabel: String? = null,
   val errorMessage: String? = null,
 )
@@ -191,6 +193,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   private var ottLaunchJob: Job? = null
   private var liveSearchSyncJob: Job? = null
   private val searchSyncMutex = Mutex()
+  @Volatile private var activeVoiceCommandSeq: Long = 0L
   @Volatile private var liveSearchOpenedAtMs: Long = 0L
   @Volatile private var latestDesiredSearchDraft: String = ""
   @Volatile private var liveKeycodeInjectedDraft: String = ""
@@ -1984,26 +1987,28 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       return
     }
     viewModelScope.launch(safeCoroutineHandler) {
-      val ready =
-        searchSyncMutex.withLock {
-          sendWithAutoRecovery(userInitiated = true) {
-            val opened = remoteClient.sendKey(RemoteKeyCode.KEYCODE_SEARCH, RemoteDirection.SHORT)
-            if (!opened) return@sendWithAutoRecovery false
-            withTimeoutOrNull(650L) {
-              remoteClient.isTvKeyboardOpen.first { it }
-            }
-            remoteClient.sendDirectImeOrKeycodeText(clean, submitEnter = true)
-          }
-        }
+      val ready = executeGlobalTvSearch(clean)
       _uiState.update {
         it.copy(
           statusBannerMessage =
-            if (ready) "Searching on TV..."
+            if (ready) "Sent TV search: \"$clean\""
             else "Connect to your TV to search on screen.",
         )
       }
     }
   }
+
+  private suspend fun executeGlobalTvSearch(clean: String): Boolean =
+    searchSyncMutex.withLock {
+      sendWithAutoRecovery(userInitiated = true) {
+        val opened = remoteClient.sendKey(RemoteKeyCode.KEYCODE_SEARCH, RemoteDirection.SHORT)
+        if (!opened) return@sendWithAutoRecovery false
+        withTimeoutOrNull(650L) {
+          remoteClient.isTvKeyboardOpen.first { it }
+        }
+        remoteClient.sendDirectImeOrKeycodeText(clean, submitEnter = true)
+      }
+    }
 
   fun searchInQuickTvApp(shortcutId: String, rawQuery: String = _uiState.value.tvSearchDraft) {
     val clean = rawQuery.trim()
@@ -2023,27 +2028,14 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     feedbackManager.trigger(FeedbackCue.CONFIRM_CHIME, _uiState.value.settings)
     _uiState.update { it.copy(showSearchSheet = false, tvSearchDraft = "") }
     viewModelScope.launch(safeCoroutineHandler) {
-      val detectedPackages = findDetectedPackagesForShortcut(shortcut)
-      val plan = TvAppShortcuts.buildSearchLaunchPlan(shortcut, clean, detectedPackages)
-      if (plan == null) {
-        triggerGlobalTvSearch(clean)
-        return@launch
-      }
-      var outcome = remoteClient.launchAppWithPlan(plan)
-      if (
-        outcome == OttLaunchOutcome.FAILED &&
-        !remoteClient.isConnectionHealthy() &&
-        _uiState.value.connectionStatus !is ConnectionStatus.Pairing &&
-        ensureConnectedForCommand(forceReconnect = true, userInitiated = true)
-      ) {
-        outcome = remoteClient.launchAppWithPlan(plan)
-      }
+      val (handledByPlan, outcome) = executeSearchInQuickTvApp(shortcut, clean)
+      if (!handledByPlan) return@launch
       _uiState.update {
         it.copy(
           statusBannerMessage =
             when (outcome) {
-              OttLaunchOutcome.LAUNCHED_NATIVE_APP -> "Searching ${shortcut.name} on TV..."
-              OttLaunchOutcome.OPENED_IN_BROWSER -> "Opening ${shortcut.name} search in TV browser..."
+              OttLaunchOutcome.LAUNCHED_NATIVE_APP -> "Searched ${shortcut.name} for \"$clean\""
+              OttLaunchOutcome.OPENED_IN_BROWSER -> "Opened ${shortcut.name} search in TV browser"
               OttLaunchOutcome.FAILED ->
                 if (remoteClient.isConnectionHealthy()) "Couldn't open ${shortcut.name} search on TV."
                 else "Connect to your TV to search in ${shortcut.name}."
@@ -2051,6 +2043,32 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         )
       }
     }
+  }
+
+  private suspend fun executeSearchInQuickTvApp(
+    shortcut: TvAppShortcut,
+    cleanQuery: String,
+  ): Pair<Boolean, OttLaunchOutcome> {
+    val ready = ensureTvReadyForCommand()
+    if (!ready) {
+      return true to OttLaunchOutcome.FAILED
+    }
+    val detectedPackages = findDetectedPackagesForShortcut(shortcut)
+    val plan = TvAppShortcuts.buildSearchLaunchPlan(shortcut, cleanQuery, detectedPackages)
+    if (plan == null) {
+      val searched = executeGlobalTvSearch(cleanQuery)
+      return false to if (searched) OttLaunchOutcome.LAUNCHED_NATIVE_APP else OttLaunchOutcome.FAILED
+    }
+    var outcome = remoteClient.launchAppWithPlan(plan)
+    if (
+      outcome == OttLaunchOutcome.FAILED &&
+      !remoteClient.isConnectionHealthy() &&
+      _uiState.value.connectionStatus !is ConnectionStatus.Pairing &&
+      ensureConnectedForCommand(forceReconnect = true, userInitiated = true)
+    ) {
+      outcome = remoteClient.launchAppWithPlan(plan)
+    }
+    return true to outcome
   }
 
   fun searchOnGlobalTv(rawQuery: String) {
@@ -2187,8 +2205,10 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             state.voiceState.copy(
               showVoiceSheet = false,
               isListening = false,
+              isExecuting = false,
               rmsLevel = 0f,
               partialTranscript = "",
+              pendingActionLabel = null,
             )
           }
       )
@@ -2203,8 +2223,10 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
           state.voiceState.copy(
             showVoiceSheet = true,
             isListening = true,
+            isExecuting = false,
             rmsLevel = 0f,
             partialTranscript = "",
+            pendingActionLabel = null,
             errorMessage = null,
           )
       )
@@ -2248,7 +2270,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         voiceState =
           state.voiceState.copy(
             isListening = false,
+            isExecuting = false,
             rmsLevel = 0f,
+            pendingActionLabel = null,
             errorMessage = message,
           )
       )
@@ -2261,19 +2285,29 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
     val uiPrefs = _uiState.value.uiPreferences
     val allShortcuts =
-      (uiPrefs.customShortcuts + TvAppShortcuts.all + TvAppShortcuts.popularAddableCatalog)
-        .distinctBy { it.id }
+      (
+        uiPrefs.customShortcuts +
+          TvAppShortcuts.all +
+          TvAppShortcuts.popularAddableCatalog +
+          listOfNotNull(
+            TvAppShortcuts.findMetadataPreset("play_store"),
+            TvAppShortcuts.findMetadataPreset("web_search"),
+          )
+        ).distinctBy { it.id }
 
     val parsed = runCatching { VoiceCommandParser.parse(clean, allShortcuts) }.getOrNull()
+    val seq = ++activeVoiceCommandSeq
     if (parsed == null) {
       _uiState.update { state ->
         state.copy(
           voiceState =
             state.voiceState.copy(
               isListening = false,
+              isExecuting = false,
               rmsLevel = 0f,
               partialTranscript = "",
               lastTranscript = clean,
+              pendingActionLabel = null,
               executedActionLabel = null,
               errorMessage = "Command not recognized. Try \"Open Netflix\", \"Volume up\", \"Mute\", or \"Pause\".",
             ),
@@ -2282,24 +2316,13 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       return
     }
 
-    val actionLabel =
+    val pendingLabel =
       when (parsed) {
-        is ParsedVoiceCommand.SendKey -> {
-          sendKey(parsed.keyCode, parsed.cue)
-          parsed.label
-        }
-        is ParsedVoiceCommand.SendKeySequence -> {
-          sendKeySequence(parsed.keys, parsed.cue)
-          parsed.label
-        }
-        is ParsedVoiceCommand.OpenOttApp -> {
-          launchShortcut(parsed.shortcut)
-          parsed.label
-        }
-        is ParsedVoiceCommand.SearchTv -> {
-          searchOnGlobalTv(parsed.query)
-          parsed.label
-        }
+        is ParsedVoiceCommand.SendKey -> "Sending ${parsed.label}..."
+        is ParsedVoiceCommand.SendKeySequence -> "Sending ${parsed.label}..."
+        is ParsedVoiceCommand.OpenOttApp -> "Launching ${parsed.shortcut.name} on TV..."
+        is ParsedVoiceCommand.SearchInOttApp -> "Searching ${parsed.shortcut.name}..."
+        is ParsedVoiceCommand.SearchTv -> "Searching TV for \"${parsed.query}\"..."
       }
 
     _uiState.update { state ->
@@ -2307,14 +2330,120 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         voiceState =
           state.voiceState.copy(
             isListening = false,
+            isExecuting = true,
             rmsLevel = 0f,
             partialTranscript = "",
             lastTranscript = clean,
-            executedActionLabel = actionLabel,
+            pendingActionLabel = pendingLabel,
+            executedActionLabel = null,
             errorMessage = null,
           ),
-        statusBannerMessage = actionLabel,
       )
+    }
+
+    viewModelScope.launch(safeCoroutineHandler) {
+      var successLabel: String? = null
+      var failureMessage: String? = null
+
+      when (parsed) {
+        is ParsedVoiceCommand.SendKey -> {
+          feedbackManager.trigger(parsed.cue, _uiState.value.settings)
+          val sent = sendWithAutoRecovery { remoteClient.sendKey(parsed.keyCode, RemoteDirection.SHORT) }
+          if (sent) {
+            successLabel = "Sent: ${parsed.label}"
+          } else {
+            failureMessage = disconnectedCommandMessage()
+          }
+        }
+        is ParsedVoiceCommand.SendKeySequence -> {
+          feedbackManager.trigger(parsed.cue, _uiState.value.settings)
+          var allSent = true
+          parsed.keys.forEachIndexed { index, key ->
+            val sent = sendWithAutoRecovery { remoteClient.sendKey(key, RemoteDirection.SHORT) }
+            if (!sent) {
+              allSent = false
+              return@forEachIndexed
+            }
+            if (index < parsed.keys.lastIndex) {
+              delay(60L)
+            }
+          }
+          if (allSent) {
+            successLabel = "Sent: ${parsed.label}"
+          } else {
+            failureMessage = disconnectedCommandMessage()
+          }
+        }
+        is ParsedVoiceCommand.OpenOttApp -> {
+          feedbackManager.trigger(FeedbackCue.POWER_OR_APP, _uiState.value.settings)
+          val outcome = executeShortcutLaunchInternal(parsed.shortcut)
+          when (outcome) {
+            OttLaunchOutcome.LAUNCHED_NATIVE_APP -> {
+              successLabel = "Launched ${parsed.shortcut.name} on TV"
+            }
+            OttLaunchOutcome.OPENED_IN_BROWSER -> {
+              successLabel = "Opened ${parsed.shortcut.name} in TV browser"
+            }
+            OttLaunchOutcome.FAILED -> {
+              failureMessage =
+                if (remoteClient.isConnectionHealthy()) {
+                  "Couldn't open ${parsed.shortcut.name} — app isn't installed on your TV."
+                } else {
+                  "Connect to your TV to launch ${parsed.shortcut.name}."
+                }
+            }
+          }
+        }
+        is ParsedVoiceCommand.SearchInOttApp -> {
+          feedbackManager.trigger(FeedbackCue.CONFIRM_CHIME, _uiState.value.settings)
+          val (usedPlan, outcome) = executeSearchInQuickTvApp(parsed.shortcut, parsed.query)
+          when (outcome) {
+            OttLaunchOutcome.LAUNCHED_NATIVE_APP -> {
+              successLabel =
+                if (usedPlan) "Searched ${parsed.shortcut.name} for \"${parsed.query}\""
+                else "Sent TV search: \"${parsed.query}\""
+            }
+            OttLaunchOutcome.OPENED_IN_BROWSER -> {
+              successLabel = "Opened ${parsed.shortcut.name} search in TV browser"
+            }
+            OttLaunchOutcome.FAILED -> {
+              failureMessage =
+                if (remoteClient.isConnectionHealthy()) {
+                  "Couldn't search ${parsed.shortcut.name} on your TV."
+                } else {
+                  "Connect to your TV to search in ${parsed.shortcut.name}."
+                }
+            }
+          }
+        }
+        is ParsedVoiceCommand.SearchTv -> {
+          feedbackManager.trigger(FeedbackCue.CONFIRM_CHIME, _uiState.value.settings)
+          val ready = executeGlobalTvSearch(parsed.query)
+          if (ready) {
+            successLabel = "Sent TV search: \"${parsed.query}\""
+          } else {
+            failureMessage = "Connect to your TV to search on screen."
+          }
+        }
+      }
+
+      _uiState.update { state ->
+        val updatedBanner = successLabel ?: failureMessage ?: state.statusBannerMessage
+        if (activeVoiceCommandSeq != seq) {
+          state.copy(statusBannerMessage = updatedBanner)
+        } else {
+          state.copy(
+            voiceState =
+              state.voiceState.copy(
+                isExecuting = false,
+                pendingActionLabel = null,
+                executedActionLabel = successLabel,
+                errorMessage = failureMessage,
+              ),
+            statusBannerMessage = updatedBanner,
+          )
+        }
+      }
     }
   }
 
@@ -2432,69 +2561,79 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       .toList()
   }
 
+  private fun disconnectedCommandMessage(): String =
+    if (autoReconnectPaused) "Auto-retry paused after repeated drops. Tap Re-pair TV or Retry."
+    else "Not connected to a TV. Connect or pair a device first."
+
+  private suspend fun ensureTvReadyForCommand(): Boolean {
+    val genBeforeCheck = remoteClient.currentSessionGeneration()
+    val wasHealthy = remoteClient.isConnectionHealthy()
+    val aliveOrUnneeded =
+      if (wasHealthy) {
+        remoteClient.ensureAliveIfStale(WAKE_STALE_SILENCE_MS, PRE_SEND_PING_TIMEOUT_MS)
+      } else {
+        false
+      }
+    return if (wasHealthy && aliveOrUnneeded) {
+      true
+    } else {
+      val stillSameGen = remoteClient.currentSessionGeneration() == genBeforeCheck
+      ensureConnectedForCommand(
+        staleSessionGeneration = if (wasHealthy) genBeforeCheck else null,
+        forceReconnect = wasHealthy && stillSameGen,
+        userInitiated = true,
+      )
+    }
+  }
+
+  private suspend fun executeShortcutLaunchInternal(shortcut: TvAppShortcut): OttLaunchOutcome {
+    val ready = ensureTvReadyForCommand()
+    if (!ready) {
+      return OttLaunchOutcome.FAILED
+    }
+    val detectedPackages = findDetectedPackagesForShortcut(shortcut)
+    val plan = TvAppShortcuts.buildLaunchPlan(shortcut, detectedPackages)
+    var outcome = remoteClient.launchAppWithPlan(plan)
+    if (
+      outcome == OttLaunchOutcome.FAILED &&
+      !remoteClient.isConnectionHealthy() &&
+      _uiState.value.connectionStatus !is ConnectionStatus.Pairing &&
+      ensureConnectedForCommand(forceReconnect = true, userInitiated = true)
+    ) {
+      outcome = remoteClient.launchAppWithPlan(plan)
+    }
+    if (outcome == OttLaunchOutcome.LAUNCHED_NATIVE_APP) {
+      val confirmedPkg =
+        remoteClient.lastLaunchedPackage
+          ?: detectedPackages.firstOrNull()
+          ?: if (shortcut.packageNames.size == 1) shortcut.packageNames.firstOrNull().orEmpty() else ""
+      if (confirmedPkg.isNotEmpty()) {
+        handleDetectedTvApp(
+          packageName = confirmedPkg,
+          label = shortcut.name,
+          allowAutoAdd = false,
+        )
+      }
+    }
+    return outcome
+  }
+
   fun launchShortcut(shortcut: TvAppShortcut) {
     feedbackManager.trigger(FeedbackCue.POWER_OR_APP, _uiState.value.settings)
-    _uiState.update { it.copy(showOttAppsSheet = false) }
+    _uiState.update {
+      it.copy(
+        showOttAppsSheet = false,
+        statusBannerMessage = "Launching ${shortcut.name}...",
+      )
+    }
     ottLaunchJob?.cancel()
     ottLaunchJob =
       viewModelScope.launch(safeCoroutineHandler) {
-        val genBeforeCheck = remoteClient.currentSessionGeneration()
-        val wasHealthy = remoteClient.isConnectionHealthy()
-        val aliveOrUnneeded =
-          if (wasHealthy) {
-            remoteClient.ensureAliveIfStale(WAKE_STALE_SILENCE_MS, PRE_SEND_PING_TIMEOUT_MS)
-          } else {
-            false
-          }
-        val ready =
-          if (wasHealthy && aliveOrUnneeded) {
-            true
-          } else {
-            val stillSameGen = remoteClient.currentSessionGeneration() == genBeforeCheck
-            ensureConnectedForCommand(
-              staleSessionGeneration = if (wasHealthy) genBeforeCheck else null,
-              forceReconnect = wasHealthy && stillSameGen,
-              userInitiated = true,
-            )
-          }
-        if (!ready) {
-          _uiState.update {
-            it.copy(
-              statusBannerMessage =
-                if (autoReconnectPaused) "Unable to reach TV right now. Check Wi-Fi or tap Retry."
-                else "Connect to your TV to launch ${shortcut.name}."
-            )
-          }
-          return@launch
-        }
-        val detectedPackages = findDetectedPackagesForShortcut(shortcut)
-        val plan = TvAppShortcuts.buildLaunchPlan(shortcut, detectedPackages)
-        var outcome = remoteClient.launchAppWithPlan(plan)
-        if (
-          outcome == OttLaunchOutcome.FAILED &&
-          !remoteClient.isConnectionHealthy() &&
-          _uiState.value.connectionStatus !is ConnectionStatus.Pairing &&
-          ensureConnectedForCommand(forceReconnect = true, userInitiated = true)
-        ) {
-          outcome = remoteClient.launchAppWithPlan(plan)
-        }
+        val outcome = executeShortcutLaunchInternal(shortcut)
         val banner =
           when (outcome) {
-            OttLaunchOutcome.LAUNCHED_NATIVE_APP -> {
-              val confirmedPkg =
-                remoteClient.lastLaunchedPackage
-                  ?: detectedPackages.firstOrNull()
-                  ?: if (shortcut.packageNames.size == 1) shortcut.packageNames.firstOrNull().orEmpty() else ""
-              if (confirmedPkg.isNotEmpty()) {
-                handleDetectedTvApp(
-                  packageName = confirmedPkg,
-                  label = shortcut.name,
-                  allowAutoAdd = false,
-                )
-              }
-              "Opening ${shortcut.name} app on TV..."
-            }
-            OttLaunchOutcome.OPENED_IN_BROWSER -> "${shortcut.name} app not on TV — opening in TV browser..."
+            OttLaunchOutcome.LAUNCHED_NATIVE_APP -> "Launched ${shortcut.name} on TV"
+            OttLaunchOutcome.OPENED_IN_BROWSER -> "${shortcut.name} app not on TV — opened in TV browser"
             OttLaunchOutcome.FAILED ->
               if (remoteClient.isConnectionHealthy()) {
                 "Couldn't open ${shortcut.name} — app isn't installed on your TV."

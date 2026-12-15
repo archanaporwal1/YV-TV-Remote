@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -286,7 +287,24 @@ fun VoiceCommandSheet(
               modifier = Modifier.testTag("voice_transcript_text"),
             )
 
-            if (!voiceState.executedActionLabel.isNullOrBlank()) {
+            if (voiceState.isExecuting && !voiceState.pendingActionLabel.isNullOrBlank()) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                CircularProgressIndicator(
+                  strokeWidth = 2.dp,
+                  color = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(15.dp),
+                )
+                Text(
+                  text = voiceState.pendingActionLabel.orEmpty(),
+                  style = MaterialTheme.typography.labelLarge,
+                  color = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.testTag("voice_pending_label"),
+                )
+              }
+            } else if (!voiceState.executedActionLabel.isNullOrBlank()) {
               Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),

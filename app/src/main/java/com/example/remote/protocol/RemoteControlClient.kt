@@ -906,20 +906,36 @@ class RemoteControlClient(
   ): Boolean? =
     coroutineScope {
       val trimmedCandidate = appLink.trim()
+      val initialPackage = _activeTvPackage.value
+      val targetPkg = extractTargetPackageFromAppLink(trimmedCandidate)
       activeAppLinkProbe = trimmedCandidate
       try {
+        val resultSignal = CompletableDeferred<Boolean>()
         val errorMonitor =
-          async(start = CoroutineStart.UNDISPATCHED) {
-            withTimeoutOrNull(errorWaitMs) {
-              appLinkErrors.first { appLinksMatch(it, trimmedCandidate) }
-            } != null
+          launch(start = CoroutineStart.UNDISPATCHED) {
+            appLinkErrors.first { appLinksMatch(it, trimmedCandidate) }
+            resultSignal.complete(true)
+          }
+        val switchMonitor =
+          launch(start = CoroutineStart.UNDISPATCHED) {
+            detectedTvApp.first { signal ->
+              val pkg = signal.packageName.trim()
+              pkg.isNotEmpty() &&
+                ((targetPkg != null && pkg.equals(targetPkg, ignoreCase = true)) ||
+                  (initialPackage.isNotEmpty() && !pkg.equals(initialPackage, ignoreCase = true)))
+            }
+            resultSignal.complete(false)
           }
         val sent = launchApp(appLink)
         if (!sent) {
           errorMonitor.cancel()
+          switchMonitor.cancel()
           return@coroutineScope null
         }
-        errorMonitor.await()
+        val outcome = withTimeoutOrNull(errorWaitMs) { resultSignal.await() } ?: false
+        errorMonitor.cancel()
+        switchMonitor.cancel()
+        outcome
       } finally {
         if (activeAppLinkProbe == trimmedCandidate) {
           activeAppLinkProbe = null
@@ -1068,8 +1084,8 @@ class RemoteControlClient(
 
   companion object {
     const val DEFAULT_REMOTE_PORT = 6466
-    const val NATIVE_LAUNCH_ERROR_WAIT_MS = 420L
-    const val BROWSER_LAUNCH_ERROR_WAIT_MS = 350L
+    const val NATIVE_LAUNCH_ERROR_WAIT_MS = 650L
+    const val BROWSER_LAUNCH_ERROR_WAIT_MS = 500L
     const val DEFAULT_KEEPALIVE_INTERVAL_MS = 12_000L
     const val DEFAULT_SOCKET_READ_TIMEOUT_MS = 16_000
     const val DEFAULT_STALE_CONNECTION_TIMEOUT_MS = 30_000L

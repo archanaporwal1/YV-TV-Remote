@@ -179,17 +179,29 @@ class MainActivityLaunchTest {
     composeTestRule.onNodeWithTag("voice_command_sheet")
       .performScrollToNode(hasTestTag("voice_quick_prompts_row"))
     composeTestRule.onNodeWithTag("voice_chip_volume_up").performScrollTo().performClick()
-    composeTestRule.waitForIdle()
+    composeTestRule.waitUntil(timeoutMillis = 3_000L) {
+      runCatching {
+        composeTestRule.onNodeWithTag("voice_error_text").assertIsDisplayed()
+        true
+      }.getOrDefault(false)
+    }
     composeTestRule.onNodeWithTag("voice_command_sheet")
       .performScrollToNode(hasTestTag("voice_transcript_card"))
-    composeTestRule.onNodeWithTag("voice_executed_label").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("voice_transcript_text").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("voice_executed_label").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("voice_error_text").assertIsDisplayed()
     composeTestRule.onNodeWithTag("voice_command_sheet")
       .performScrollToNode(hasTestTag("voice_manual_command_input"))
     composeTestRule.onNodeWithTag("voice_manual_command_input").performTextInput("Volume down")
     composeTestRule.onNodeWithTag("voice_manual_send_button").performClick()
-    composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("voice_executed_label").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("voice_error_text").assertDoesNotExist()
+    composeTestRule.waitUntil(timeoutMillis = 3_000L) {
+      runCatching {
+        composeTestRule.onNodeWithTag("voice_error_text").assertIsDisplayed()
+        true
+      }.getOrDefault(false)
+    }
+    composeTestRule.onNodeWithTag("voice_executed_label").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("voice_error_text").assertIsDisplayed()
     composeTestRule.onNodeWithTag("voice_command_sheet")
       .performScrollToNode(hasTestTag("voice_sheet_close_button"))
     composeTestRule.onNodeWithTag("voice_sheet_close_button").performClick()

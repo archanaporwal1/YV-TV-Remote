@@ -3,6 +3,7 @@ package com.example.remote.ui
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.core.net.toUri
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -429,10 +430,10 @@ fun LegalHelpModalSheet(
 
   val openSupportMail: () -> Unit = {
     val mailUri =
-      Uri.parse(
+      (
         "mailto:$SUPPORT_EMAIL_ADDRESS?subject=" +
           Uri.encode("YV-TV Remote Support (v${BuildConfig.VERSION_NAME})")
-      )
+      ).toUri()
     val intent = Intent(Intent.ACTION_SENDTO, mailUri)
     val launched = runCatching { context.startActivity(intent) }
     if (launched.isFailure) {
@@ -598,7 +599,9 @@ fun LegalHelpModalSheet(
                     "• Saved TV nicknames, local LAN IPv4 addresses, ports, and user profiles (SharedPreferences).\n" +
                     "• UI customization, dark/light mode, feedback preferences, and custom OTT app shortcuts.\n" +
                     "• Device RSA-2048 X.509 pairing certificates and per-TV pairing tokens encrypted with AES-256-GCM " +
-                    "via Android Keystore in Jetpack DataStore (excluded from cloud backups).",
+                    "via Android Keystore in Jetpack DataStore (excluded from cloud backups).\n" +
+                    "• TV Search, Live Keyboard Input, Paste-to-TV, and Share-to-TV (Android Share Sheet) send text or links " +
+                    "strictly when you initiate them directly to your paired TV over local TLS—never stored on external servers.",
               )
             }
             item {
@@ -608,6 +611,8 @@ fun LegalHelpModalSheet(
                   "• Nearby Wi-Fi Devices (or Location on Android 12 and below, never used for GPS tracking): Required by Android OS " +
                     "to discover _androidtvremote2._tcp TVs on your local Wi-Fi via mDNS.\n" +
                     "• Wi-Fi & Multicast State: Used to bind sockets to Wi-Fi and receive TV discovery announcements.\n" +
+                    "• Clipboard Access (On-Tap Only): Read only when you explicitly tap the Paste button in TV Search or Keyboard mode; " +
+                    "YV-TV Remote never reads or monitors your clipboard in the background.\n" +
                     "• Microphone (RECORD_AUDIO — Optional): Requested only when you open Voice Control and tap the mic button. " +
                     "Spoken audio is processed by your device's Android Speech Recognition service to match remote actions. " +
                     "YV-TV Remote does not record in the background or send audio to YourView servers.\n" +

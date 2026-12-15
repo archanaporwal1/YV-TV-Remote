@@ -27,16 +27,32 @@ sealed class ParsedVoiceCommand {
     val query: String,
     val label: String,
   ) : ParsedVoiceCommand()
+
+  data class SearchInOttApp(
+    val shortcut: TvAppShortcut,
+    val query: String,
+    val label: String,
+  ) : ParsedVoiceCommand()
 }
 
 object VoiceCommandParser {
 
-  private val politePrefixes = listOf("please ", "can you ", "hey tv ", "tv ")
+  private val politePrefixes = listOf("please ", "can you ", "could you ", "hey tv ", "tv ")
   private val ottVerbs = listOf("open ", "launch ", "start ", "run ", "watch ", "switch to ", "go to ")
+  private val defaultVoiceShortcuts: List<TvAppShortcut> by lazy {
+    (
+      TvAppShortcuts.all +
+        TvAppShortcuts.popularAddableCatalog +
+        listOfNotNull(
+          TvAppShortcuts.findMetadataPreset("play_store"),
+          TvAppShortcuts.findMetadataPreset("web_search"),
+        )
+      ).distinctBy { it.id }
+  }
 
   fun parse(
     transcript: String,
-    availableShortcuts: List<TvAppShortcut> = TvAppShortcuts.all + TvAppShortcuts.popularAddableCatalog,
+    availableShortcuts: List<TvAppShortcut> = defaultVoiceShortcuts,
   ): ParsedVoiceCommand? {
     val raw = transcript.trim()
     if (raw.isEmpty()) return null
@@ -70,7 +86,10 @@ object VoiceCommandParser {
     // 1b. Direct TV channel number commands ("channel 5", "tune to 24")
     matchChannelNumberCommand(normalized)?.let { return it }
 
-    // 1c. TV search queries ("search stranger things", "search for cricket")
+    // 1c. App-targeted search ("search stranger things on netflix", "play lofi beats on youtube")
+    matchSearchInAppCommand(normalized, availableShortcuts)?.let { return it }
+
+    // 1d. Global TV search queries ("search stranger things", "search for cricket")
     matchSearchCommand(normalized)?.let { return it }
 
     // 2. OTT app launch commands ("open netflix", "launch youtube", or exact app name)
@@ -80,7 +99,7 @@ object VoiceCommandParser {
         findMatchingShortcut(targetName, availableShortcuts)?.let { shortcut ->
           return ParsedVoiceCommand.OpenOttApp(
             shortcut = shortcut,
-            label = "Opening ${shortcut.name}",
+            label = "Open ${shortcut.name}",
           )
         }
       }
@@ -90,7 +109,7 @@ object VoiceCommandParser {
     findMatchingShortcut(normalized, availableShortcuts, exactOrAliasOnly = true)?.let { shortcut ->
       return ParsedVoiceCommand.OpenOttApp(
         shortcut = shortcut,
-        label = "Opening ${shortcut.name}",
+        label = "Open ${shortcut.name}",
       )
     }
 
@@ -99,14 +118,17 @@ object VoiceCommandParser {
 
   private fun matchDirectKeyCommand(normalized: String): ParsedVoiceCommand.SendKey? {
     return when (normalized) {
-      "volume up", "louder", "turn up volume", "turn up the volume", "increase volume", "raise volume" ->
+      "volume up", "louder", "turn up volume", "turn up the volume", "turn the volume up",
+      "increase volume", "increase the volume", "raise volume", "sound up" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_VOLUME_UP, "Volume Up", FeedbackCue.NAV_TICK)
 
-      "volume down", "quieter", "softer", "turn down volume", "turn down the volume", "decrease volume", "lower volume" ->
+      "volume down", "quieter", "softer", "turn down volume", "turn down the volume",
+      "turn the volume down", "decrease volume", "decrease the volume", "lower volume", "sound down" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_VOLUME_DOWN, "Volume Down", FeedbackCue.NAV_TICK)
 
-      "mute", "unmute", "mute tv", "mute volume", "mute audio", "unmute tv", "toggle mute", "silence" ->
-        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_VOLUME_MUTE, "Toggled Mute", FeedbackCue.BACK_HOME)
+      "mute", "unmute", "mute tv", "mute the tv", "mute volume", "mute audio",
+      "unmute tv", "unmute the tv", "toggle mute", "silence" ->
+        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_VOLUME_MUTE, "Mute Toggle", FeedbackCue.BACK_HOME)
 
       "channel up", "next channel" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_CHANNEL_UP, "Channel Up", FeedbackCue.NAV_TICK)
@@ -114,11 +136,13 @@ object VoiceCommandParser {
       "channel down", "previous channel", "last channel" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_CHANNEL_DOWN, "Channel Down", FeedbackCue.NAV_TICK)
 
-      "play", "pause", "play pause", "resume", "resume playback", "pause playback", "pause video", "play video" ->
+      "play", "pause", "play pause", "resume", "resume playback", "pause playback",
+      "pause video", "play video", "pause tv", "pause the tv", "play tv", "play the tv",
+      "resume tv", "resume the tv", "pause movie", "play movie" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_MEDIA_PLAY_PAUSE, "Play / Pause", FeedbackCue.CONFIRM_CHIME)
 
       "stop", "stop playback", "stop video" ->
-        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_MEDIA_STOP, "Stopped Playback", FeedbackCue.BACK_HOME)
+        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_MEDIA_STOP, "Stop Playback", FeedbackCue.BACK_HOME)
 
       "next", "next track", "next episode", "next video", "skip" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_MEDIA_NEXT, "Next", FeedbackCue.NAV_TICK)
@@ -132,7 +156,8 @@ object VoiceCommandParser {
       "fast forward", "forward", "skip forward", "seek forward" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_MEDIA_FAST_FORWARD, "Fast Forward", FeedbackCue.NAV_TICK)
 
-      "home", "go home", "home screen", "go to home", "press home" ->
+      "home", "go home", "home screen", "go to home", "go to home screen",
+      "home page", "tv home", "press home" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_HOME, "Home", FeedbackCue.BACK_HOME)
 
       "back", "go back", "return", "press back", "exit", "close", "close app" ->
@@ -147,10 +172,13 @@ object VoiceCommandParser {
       "input", "hdmi", "hdmi input", "source", "switch input", "change input", "change source", "tv input" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_TV_INPUT, "Input Source", FeedbackCue.NAV_TICK)
 
-      "power", "power off", "power on", "turn off", "turn off tv", "turn off the tv", "turn on", "turn on tv", "wake up", "sleep" ->
+      "power", "power off", "power on", "power off tv", "power on tv",
+      "turn off", "turn off tv", "turn off the tv", "turn off television", "turn off the television",
+      "turn on", "turn on tv", "turn on the tv", "turn on television", "turn on the television",
+      "switch off", "switch off tv", "switch on", "switch on tv", "wake up", "sleep" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_POWER, "Power Toggle", FeedbackCue.POWER_OR_APP)
 
-      "settings", "open settings", "tv settings" ->
+      "settings", "open settings", "tv settings", "open tv settings", "go to settings" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_SETTINGS, "TV Settings", FeedbackCue.NAV_TICK)
 
       "captions", "subtitles", "toggle captions", "toggle subtitles", "captions on", "captions off", "subtitles on", "subtitles off", "closed captions" ->
@@ -159,7 +187,7 @@ object VoiceCommandParser {
       "guide", "open guide", "tv guide", "channel guide", "tv listings" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_GUIDE, "TV Guide", FeedbackCue.NAV_TICK)
 
-      "ok", "okay", "select", "enter", "enter key", "press ok", "press select", "confirm", "click" ->
+      "ok", "okay", "select", "enter", "enter key", "press ok", "press enter", "press select", "confirm", "click" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_DPAD_CENTER, "Select OK", FeedbackCue.CONFIRM_CHIME)
 
       "up", "move up", "scroll up", "go up" ->
@@ -204,6 +232,47 @@ object VoiceCommandParser {
     )
   }
 
+  private fun matchSearchInAppCommand(
+    normalized: String,
+    availableShortcuts: List<TvAppShortcut>,
+  ): ParsedVoiceCommand.SearchInOttApp? {
+    val trailingAppMatch =
+      Regex("^(?:search for|search|find|play|watch)\\s+(.+?)\\s+(?:on|in)\\s+(.+)$")
+        .matchEntire(normalized)
+    if (trailingAppMatch != null) {
+      val query = trailingAppMatch.groupValues[1].trim()
+      val appPart = trailingAppMatch.groupValues[2].trim()
+      if (query.isNotEmpty() && appPart.isNotEmpty()) {
+        findMatchingShortcut(appPart, availableShortcuts, exactOrAliasOnly = true)?.let { shortcut ->
+          return ParsedVoiceCommand.SearchInOttApp(
+            shortcut = shortcut,
+            query = query,
+            label = "Search ${shortcut.name} for \"$query\"",
+          )
+        }
+      }
+    }
+
+    val leadingAppMatch =
+      Regex("^search\\s+(.+?)\\s+for\\s+(.+)$")
+        .matchEntire(normalized)
+    if (leadingAppMatch != null) {
+      val appPart = leadingAppMatch.groupValues[1].trim()
+      val query = leadingAppMatch.groupValues[2].trim()
+      if (query.isNotEmpty() && appPart.isNotEmpty()) {
+        findMatchingShortcut(appPart, availableShortcuts, exactOrAliasOnly = true)?.let { shortcut ->
+          return ParsedVoiceCommand.SearchInOttApp(
+            shortcut = shortcut,
+            query = query,
+            label = "Search ${shortcut.name} for \"$query\"",
+          )
+        }
+      }
+    }
+
+    return null
+  }
+
   private fun matchSearchCommand(normalized: String): ParsedVoiceCommand.SearchTv? {
     val prefixes = listOf("search for ", "search on tv for ", "search tv for ", "find ", "search ")
     for (prefix in prefixes) {
@@ -212,7 +281,7 @@ object VoiceCommandParser {
         if (query.isNotEmpty()) {
           return ParsedVoiceCommand.SearchTv(
             query = query,
-            label = "Searching \"$query\"",
+            label = "Search \"$query\"",
           )
         }
       }
@@ -231,6 +300,7 @@ object VoiceCommandParser {
 
     val aliases =
       mapOf(
+        "youtube tv" to "youtube",
         "amazon prime" to "prime_video",
         "prime" to "prime_video",
         "prime video" to "prime_video",
@@ -269,6 +339,12 @@ object VoiceCommandParser {
         "discovery plus" to "discovery_plus",
         "fan code" to "fancode",
         "hbo max" to "max",
+        "play store" to "play_store",
+        "google play" to "play_store",
+        "google play store" to "play_store",
+        "browser" to "web_search",
+        "tv browser" to "web_search",
+        "web browser" to "web_search",
       )
 
     aliases[clean]?.let { aliasId ->

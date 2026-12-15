@@ -37,7 +37,7 @@ sealed class ParsedVoiceCommand {
 
 object VoiceCommandParser {
 
-  private val politePrefixes = listOf("please ", "can you ", "could you ", "hey tv ", "tv ")
+  private val politePrefixes = listOf("please ", "can you ", "could you ", "hey tv ")
   private val ottVerbs = listOf("open ", "launch ", "start ", "run ", "watch ", "switch to ", "go to ")
   private val defaultVoiceShortcuts: List<TvAppShortcut> by lazy {
     (
@@ -71,17 +71,30 @@ object VoiceCommandParser {
       }
     }
 
-    val normalized =
+    val normalizedBeforeTvWake =
       strippedRaw
         .lowercase()
         .replace(Regex("[^a-z0-9+\\s]"), " ")
         .replace(Regex("\\s+"), " ")
         .trim()
 
+    if (normalizedBeforeTvWake.isEmpty()) return null
+
+    // 1. Direct TV key & playback commands (preserve compound "tv av", "tv input", "tv settings")
+    matchDirectKeyCommand(normalizedBeforeTvWake)?.let { return it }
+
+    val normalized =
+      if (normalizedBeforeTvWake.startsWith("tv ")) {
+        normalizedBeforeTvWake.removePrefix("tv ").trim()
+      } else {
+        normalizedBeforeTvWake
+      }
+
     if (normalized.isEmpty()) return null
 
-    // 1. Direct TV key & playback commands
-    matchDirectKeyCommand(normalized)?.let { return it }
+    if (normalized != normalizedBeforeTvWake) {
+      matchDirectKeyCommand(normalized)?.let { return it }
+    }
 
     // 1b. Direct TV channel number commands ("channel 5", "tune to 24")
     matchChannelNumberCommand(normalized)?.let { return it }
@@ -169,8 +182,48 @@ object VoiceCommandParser {
       "search", "open search", "tv search", "search tv", "search on tv" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_SEARCH, "TV Search", FeedbackCue.NAV_TICK)
 
-      "input", "hdmi", "hdmi input", "source", "switch input", "change input", "change source", "tv input" ->
+      "input", "hdmi", "hdmi input", "source", "switch input", "change input", "change source",
+      "tv input", "tv av", "av input", "av source", "tv source", "tv av hdmi", "input source" ->
         ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_TV_INPUT, "Input Source", FeedbackCue.NAV_TICK)
+
+      "live tv", "watch live tv", "tv mode", "switch to tv", "switch to live tv", "antenna", "cable tv" ->
+        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_TV, "Live TV", FeedbackCue.NAV_TICK)
+
+      "hdmi 1", "hdmi one", "switch to hdmi 1", "switch to hdmi one", "go to hdmi 1", "input hdmi 1" ->
+        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_TV_INPUT_HDMI_1, "HDMI 1", FeedbackCue.CONFIRM_CHIME)
+
+      "hdmi 2", "hdmi two", "switch to hdmi 2", "switch to hdmi two", "go to hdmi 2", "input hdmi 2" ->
+        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_TV_INPUT_HDMI_2, "HDMI 2", FeedbackCue.CONFIRM_CHIME)
+
+      "hdmi 3", "hdmi three", "switch to hdmi 3", "switch to hdmi three", "go to hdmi 3", "input hdmi 3" ->
+        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_TV_INPUT_HDMI_3, "HDMI 3", FeedbackCue.CONFIRM_CHIME)
+
+      "hdmi 4", "hdmi four", "switch to hdmi 4", "switch to hdmi four", "go to hdmi 4", "input hdmi 4" ->
+        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_TV_INPUT_HDMI_4, "HDMI 4", FeedbackCue.CONFIRM_CHIME)
+
+      "av", "av 1", "av one", "composite", "composite 1", "switch to av", "switch to av 1" ->
+        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_TV_INPUT_COMPOSITE_1, "AV 1", FeedbackCue.CONFIRM_CHIME)
+
+      "av 2", "av two", "composite 2", "switch to av 2" ->
+        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_TV_INPUT_COMPOSITE_2, "AV 2", FeedbackCue.CONFIRM_CHIME)
+
+      "component", "component 1", "switch to component" ->
+        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_TV_INPUT_COMPONENT_1, "Component 1", FeedbackCue.CONFIRM_CHIME)
+
+      "vga", "vga 1", "pc input", "switch to vga" ->
+        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_TV_INPUT_VGA_1, "VGA Input", FeedbackCue.CONFIRM_CHIME)
+
+      "set top box", "stb", "stb input", "cable box" ->
+        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_STB_INPUT, "Set-Top Box", FeedbackCue.CONFIRM_CHIME)
+
+      "avr", "avr input", "receiver", "soundbar input" ->
+        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_AVR_INPUT, "AVR Input", FeedbackCue.CONFIRM_CHIME)
+
+      "info", "tv info", "show info", "program info" ->
+        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_INFO, "TV Info", FeedbackCue.NAV_TICK)
+
+      "all apps", "apps", "app drawer", "tv apps" ->
+        ParsedVoiceCommand.SendKey(RemoteKeyCode.KEYCODE_ALL_APPS, "All Apps", FeedbackCue.NAV_TICK)
 
       "power", "power off", "power on", "power off tv", "power on tv",
       "turn off", "turn off tv", "turn off the tv", "turn off television", "turn off the television",

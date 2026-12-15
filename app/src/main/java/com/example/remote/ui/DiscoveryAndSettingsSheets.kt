@@ -158,14 +158,14 @@ fun ConnectionHubView(
     val horizPad =
       when {
         maxWidth < 345.dp -> 10.dp
-        maxWidth < 405.dp -> 12.dp
+        maxWidth < 405.dp -> 14.dp
         maxWidth >= 680.dp -> 24.dp
         else -> 20.dp
       }
     LazyColumn(
       modifier = Modifier.widthIn(max = 720.dp).fillMaxSize().testTag("hub_list"),
-      contentPadding = PaddingValues(horizontal = horizPad, vertical = 16.dp),
-      verticalArrangement = Arrangement.spacedBy(16.dp),
+      contentPadding = PaddingValues(horizontal = horizPad, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       // Header Bar
       item {
@@ -173,7 +173,7 @@ fun ConnectionHubView(
         val ultraCompactHeader = maxWidth < 370.dp
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(if (compactHeader) 6.dp else 10.dp),
+          horizontalArrangement = Arrangement.spacedBy(if (compactHeader) 4.dp else 8.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Row(
@@ -183,15 +183,15 @@ fun ConnectionHubView(
           ) {
             Surface(
               color = MaterialTheme.colorScheme.surface,
-              shape = RoundedCornerShape(12.dp),
-              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-              modifier = Modifier.size(if (ultraCompactHeader) 36.dp else if (compactHeader) 40.dp else 46.dp),
+              shape = RoundedCornerShape(10.dp),
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+              modifier = Modifier.size(if (ultraCompactHeader) 34.dp else if (compactHeader) 38.dp else 44.dp),
             ) {
               Image(
                 painter = painterResource(id = R.drawable.yv_remote_logo),
                 contentDescription = "Smart TV Remote Logo",
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(11.dp)),
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(9.dp)),
               )
             }
             Column(modifier = Modifier.weight(1f)) {
@@ -208,12 +208,13 @@ fun ConnectionHubView(
                   },
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
               )
               Text(
-                text = if (compactHeader) "YourView • $BRAND_WEBSITE_HOST" else "by YourView • $BRAND_WEBSITE_HOST",
+                text = if (compactHeader) "by YourView" else "by YourView • $BRAND_WEBSITE_HOST",
                 style =
-                  if (compactHeader) MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp)
+                  if (compactHeader) MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp)
                   else MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -221,54 +222,51 @@ fun ConnectionHubView(
               )
             }
           }
-          Row(horizontalArrangement = Arrangement.spacedBy(if (ultraCompactHeader) 2.dp else if (compactHeader) 4.dp else 8.dp)) {
-            Surface(
-              color = MaterialTheme.colorScheme.surface,
-              shape = CircleShape,
-              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(if (compactHeader) 0.dp else 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            IconButton(
+              onClick = onToggleDarkLight,
+              modifier = Modifier.size(48.dp).testTag("hub_theme_toggle_button"),
             ) {
-              IconButton(
-                onClick = onToggleDarkLight,
-                modifier = Modifier.size(48.dp).testTag("hub_theme_toggle_button"),
-              ) {
-                Icon(
-                  imageVector = if (isDarkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                  contentDescription = if (isDarkTheme) "Switch to Light Mode" else "Switch to Dark Mode",
-                  tint = MaterialTheme.colorScheme.primary,
-                )
-              }
+              Icon(
+                imageVector = if (isDarkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                contentDescription = if (isDarkTheme) "Switch to Light Mode" else "Switch to Dark Mode",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(21.dp),
+              )
             }
-            Surface(
-              color = MaterialTheme.colorScheme.surface,
-              shape = CircleShape,
-              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            IconButton(
+              onClick = onOpenRemote,
+              modifier = Modifier.size(48.dp).testTag("open_remote_surface_button"),
             ) {
-              IconButton(
-                onClick = onOpenRemote,
-                modifier = Modifier.size(48.dp).testTag("open_remote_surface_button"),
+              Box(
+                modifier =
+                  Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
               ) {
                 Icon(
                   imageVector = Icons.Rounded.SettingsRemote,
                   contentDescription = "Open Remote Control",
                   tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(20.dp),
                 )
               }
             }
-            Surface(
-              color = MaterialTheme.colorScheme.surface,
-              shape = CircleShape,
-              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            IconButton(
+              onClick = onOpenSettings,
+              modifier = Modifier.size(48.dp).testTag("hub_settings_button"),
             ) {
-              IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier.size(48.dp).testTag("hub_settings_button"),
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.Settings,
-                  contentDescription = "Open Settings",
-                  tint = MaterialTheme.colorScheme.onSurface,
-                )
-              }
+              Icon(
+                imageVector = Icons.Rounded.Settings,
+                contentDescription = "Open Settings",
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(21.dp),
+              )
             }
           }
         }
@@ -306,7 +304,7 @@ fun ConnectionHubView(
           remember(uiState.profiles, uiState.activeProfileId) {
             uiState.profiles.firstOrNull { it.id == uiState.activeProfileId } ?: uiState.profiles.firstOrNull()
           }
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -399,41 +397,15 @@ fun ConnectionHubView(
         }
       }
 
-      // Saved Connections Section
-      item {
-        Text(
-          text = "SAVED TV CONNECTIONS",
-          style = MaterialTheme.typography.labelMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      }
-
-      if (activeProfileTvs.isEmpty() && otherProfileTvs.isEmpty()) {
+      // Saved Connections Section (shown cleanly only once the user has saved TVs)
+      if (activeProfileTvs.isNotEmpty() || otherProfileTvs.isNotEmpty()) {
         item {
-          Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Column(
-              modifier = Modifier.padding(18.dp),
-              verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              Text(
-                text = "No saved TVs yet",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-              )
-              Text(
-                text = "Scan your Wi-Fi network below or enter an IP address to save and pair your TV.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-          }
+          Text(
+            text = "SAVED TV CONNECTIONS",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
         }
-      } else {
         items(activeProfileTvs, key = { "saved_${it.id}" }) { saved ->
           SavedTvCard(
             savedTv = saved,
@@ -472,34 +444,14 @@ fun ConnectionHubView(
         }
       }
 
-      // Discovered Devices Section Header + Clean Full-Width Action Buttons
+      // Discovered Devices Section Header + Clean Action Row
       item {
-        Spacer(Modifier.height(4.dp))
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              text = "DISCOVERED ON WI-FI",
-              style = MaterialTheme.typography.labelMedium,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (uiState.isScanning) {
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-              ) {
-                MiniRadarIndicator(modifier = Modifier.size(16.dp))
-                Text(
-                  text = "Scanning...",
-                  style = MaterialTheme.typography.labelMedium,
-                  color = MaterialTheme.colorScheme.primary,
-                )
-              }
-            }
-          }
+          Text(
+            text = "DISCOVERED ON WI-FI",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
 
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -556,43 +508,6 @@ fun ConnectionHubView(
         }
       }
 
-      if (!hasWifiScanPermission) {
-        item {
-          Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Row(
-              modifier = Modifier.padding(16.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text(
-                  text = "Wi-Fi Discovery Permission",
-                  style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                  text = "Grant Nearby Wi-Fi Devices permission to find TVs automatically, or use Manual IP.",
-                  style = MaterialTheme.typography.bodyMedium,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-              }
-              Spacer(Modifier.width(12.dp))
-              Button(
-                onClick = onRequestScanPermission,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                modifier = Modifier.testTag("grant_wifi_permission_button"),
-              ) {
-                Text("Allow", maxLines = 1, softWrap = false)
-              }
-            }
-          }
-        }
-      }
-
       if (!uiState.scanError.isNullOrBlank()) {
         item {
           Surface(
@@ -617,7 +532,42 @@ fun ConnectionHubView(
           }
         }
       if (unsavedDiscoveredTvs.isEmpty()) {
-        if (uiState.discoveredTvs.isNotEmpty()) {
+        if (!hasWifiScanPermission) {
+          item {
+            Surface(
+              color = MaterialTheme.colorScheme.surfaceVariant,
+              shape = RoundedCornerShape(16.dp),
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+              ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  Text(
+                    text = "Nearby Wi-Fi Permission",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                  Text(
+                    text = "Allow Wi-Fi scan to find Android TVs automatically, or use Manual IP.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                Button(
+                  onClick = onRequestScanPermission,
+                  contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                  modifier = Modifier.height(48.dp).testTag("grant_wifi_permission_button"),
+                ) {
+                  Text("Allow", maxLines = 1, softWrap = false)
+                }
+              }
+            }
+          }
+        } else if (uiState.discoveredTvs.isNotEmpty()) {
           item {
             Surface(
               color = MaterialTheme.colorScheme.surface,
@@ -653,7 +603,7 @@ fun ConnectionHubView(
           item {
             Surface(
               color = MaterialTheme.colorScheme.surface,
-              shape = RoundedCornerShape(18.dp),
+              shape = RoundedCornerShape(16.dp),
               border =
                 BorderStroke(
                   width = 1.dp,
@@ -663,34 +613,32 @@ fun ConnectionHubView(
                 ),
               modifier = Modifier.fillMaxWidth(),
             ) {
-              Column(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+              Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
               ) {
                 RadarScannerScope(
                   isScanning = uiState.isScanning,
-                  modifier = Modifier.size(104.dp).testTag("discovery_radar_animation"),
+                  modifier = Modifier.size(52.dp).testTag("discovery_radar_animation"),
                 )
                 Column(
-                  horizontalAlignment = Alignment.CenterHorizontally,
-                  verticalArrangement = Arrangement.spacedBy(4.dp),
+                  modifier = Modifier.weight(1f),
+                  verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                   Text(
                     text =
                       if (uiState.isScanning) "Scanning local Wi-Fi..."
-                      else "Wi-Fi Discovery Idle",
+                      else "Ready to Scan Wi-Fi",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
                   )
                   Text(
                     text =
-                      if (uiState.isScanning) "Listening for _androidtvremote2._tcp devices"
-                      else "Tap Scan Wi-Fi to discover Android TVs on your network",
-                    style = MaterialTheme.typography.bodyMedium,
+                      if (uiState.isScanning) "Looking for Android TV & Google TV devices"
+                      else "Tap Scan Wi-Fi to discover TVs on your network",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
                   )
                 }
               }
@@ -715,9 +663,9 @@ fun ConnectionHubView(
 
       item {
         Column(
-          modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+          modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
           horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(2.dp),
+          verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -753,7 +701,7 @@ fun ConnectionHubView(
         }
       }
 
-      item { Spacer(Modifier.height(24.dp)) }
+      item { Spacer(Modifier.height(12.dp)) }
     }
   }
 }

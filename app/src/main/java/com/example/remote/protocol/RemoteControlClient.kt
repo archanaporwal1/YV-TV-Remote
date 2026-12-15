@@ -125,6 +125,9 @@ class RemoteControlClient(
   private val _appLinkErrors = MutableSharedFlow<String>(extraBufferCapacity = 32)
   val appLinkErrors: SharedFlow<String> = _appLinkErrors.asSharedFlow()
 
+  private val _keyRejectionEvents = MutableSharedFlow<RemoteKeyCode>(extraBufferCapacity = 32)
+  val keyRejectionEvents: SharedFlow<RemoteKeyCode> = _keyRejectionEvents.asSharedFlow()
+
   private val _detectedTvApp = MutableSharedFlow<DetectedTvAppSignal>(extraBufferCapacity = 16)
   val detectedTvApp: SharedFlow<DetectedTvAppSignal> = _detectedTvApp.asSharedFlow()
 
@@ -639,6 +642,9 @@ class RemoteControlClient(
             if (!err.value) {
               // Server acknowledged with error=false (success); never treat as rejection.
             } else {
+              if (err.hasMessage() && err.message.hasRemoteKeyInject()) {
+                _keyRejectionEvents.tryEmit(err.message.remoteKeyInject.keyCode)
+              }
               val isAppLinkErrorMsg =
                 err.hasMessage() && err.message.hasRemoteAppLinkLaunchRequest()
               val echoedLink =

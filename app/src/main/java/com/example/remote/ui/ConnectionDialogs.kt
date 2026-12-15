@@ -335,10 +335,18 @@ fun SaveOrEditTvDialog(
   onSave: (name: String, ip: String, port: Int, profileId: String) -> Unit,
   onDismiss: () -> Unit,
 ) {
-  var name by remember { mutableStateOf(initialName) }
-  var ip by remember { mutableStateOf(initialIp) }
-  var portText by remember { mutableStateOf(initialPort.toString()) }
-  var selectedProfileId by remember { mutableStateOf(initialProfileId) }
+  var name by remember(title, initialName, initialIp, initialPort, initialProfileId) {
+    mutableStateOf(initialName)
+  }
+  var ip by remember(title, initialName, initialIp, initialPort, initialProfileId) {
+    mutableStateOf(initialIp)
+  }
+  var portText by remember(title, initialName, initialIp, initialPort, initialProfileId) {
+    mutableStateOf(initialPort.toString())
+  }
+  var selectedProfileId by remember(title, initialName, initialIp, initialPort, initialProfileId) {
+    mutableStateOf(initialProfileId)
+  }
   val isAddressValid = !allowEditAddress || (isValidTvHostInput(ip) && isValidPortInput(portText))
   val showIpError = allowEditAddress && ip.isNotBlank() && !isValidTvHostInput(ip)
   val showPortError = allowEditAddress && portText.isNotBlank() && !isValidPortInput(portText)
@@ -393,6 +401,7 @@ fun SaveOrEditTvDialog(
                   null
                 },
               singleLine = true,
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
               colors = dialogFieldColors(),
               modifier = Modifier.weight(0.65f).testTag("edit_tv_ip_input"),
             )
@@ -409,6 +418,19 @@ fun SaveOrEditTvDialog(
                 },
               singleLine = true,
               keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+              keyboardActions =
+                KeyboardActions(
+                  onDone = {
+                    if (isAddressValid) {
+                      onSave(
+                        name.trim().ifEmpty { initialName },
+                        ip.trim().ifEmpty { initialIp },
+                        portText.toIntOrNull() ?: initialPort,
+                        selectedProfileId,
+                      )
+                    }
+                  }
+                ),
               colors = dialogFieldColors(),
               modifier = Modifier.weight(0.35f).testTag("edit_tv_port_input"),
             )
@@ -473,7 +495,7 @@ fun ProfileEditorDialog(
   onConfirm: (String) -> Unit,
   onDismiss: () -> Unit,
 ) {
-  var name by remember { mutableStateOf(initialName) }
+  var name by remember(title, initialName) { mutableStateOf(initialName) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -486,6 +508,16 @@ fun ProfileEditorDialog(
         label = { Text("Profile Name") },
         placeholder = { Text("e.g. Bedroom, Guest, Office") },
         singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions =
+          KeyboardActions(
+            onDone = {
+              val trimmed = name.trim()
+              if (trimmed.isNotEmpty()) {
+                onConfirm(trimmed)
+              }
+            }
+          ),
         colors = dialogFieldColors(),
         modifier = Modifier.fillMaxWidth().testTag("profile_name_input"),
       )

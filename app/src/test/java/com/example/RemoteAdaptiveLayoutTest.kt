@@ -2,12 +2,16 @@ package com.example
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
@@ -18,6 +22,7 @@ import com.example.remote.ui.RemoteControlScreen
 import com.example.remote.ui.RemoteInputMode
 import com.example.remote.ui.RemoteUiState
 import com.example.ui.theme.YvTvRemoteTheme
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -261,13 +266,121 @@ class RemoteAdaptiveLayoutTest {
         .isEmpty()
     )
 
-    // Header buttons fit cleanly without overlapping each other or right screen edge
+    // Header title & buttons fit cleanly without overlapping each other or right screen edge
+    composeTestRule.onNodeWithText("Smart TV Remote").assertIsDisplayed()
     val themeBtn = composeTestRule.onNodeWithTag("hub_theme_toggle_button").getUnclippedBoundsInRoot()
     val remoteBtn = composeTestRule.onNodeWithTag("open_remote_surface_button").getUnclippedBoundsInRoot()
     val settingsBtn = composeTestRule.onNodeWithTag("hub_settings_button").getUnclippedBoundsInRoot()
     assertTrue("Theme button overlapped remote button", themeBtn.right <= remoteBtn.left + 1.dp)
     assertTrue("Remote button overlapped settings button", remoteBtn.right <= settingsBtn.left + 1.dp)
     assertTrue("Settings button clipped past 360.dp", settingsBtn.right <= 361.dp)
+  }
+
+  @Test
+  @Config(sdk = [36], qualifiers = "w360dp-h640dp-port")
+  fun emptyConnectionHubHidesRedundantEmptyAndIdleRadarCards() {
+    composeTestRule.setContent {
+      YvTvRemoteTheme {
+        Box(modifier = Modifier.fillMaxSize()) {
+          com.example.remote.ui.ConnectionHubView(
+            uiState =
+              RemoteUiState(
+                showConnectionHub = true,
+                profiles = listOf(com.example.remote.data.UserProfile(id = "prof_living", name = "Living Room")),
+                activeProfileId = "prof_living",
+              ),
+            hasWifiScanPermission = false,
+            onRequestScanPermission = {},
+            onStartScan = {},
+            onStopScan = {},
+            onOpenManualIp = {},
+            onOpenSettings = {},
+            onOpenRemote = {},
+            onSelectProfile = {},
+            onCreateProfileClick = {},
+            onConnectSavedTv = {},
+            onEditSavedTv = {},
+            onDeleteSavedTv = {},
+            onConnectDiscoveredTv = {},
+            onSaveDiscoveredTv = {},
+          )
+        }
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithText("Smart TV Remote").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("manual_ip_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("scan_tvs_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("grant_wifi_permission_button").assertIsDisplayed()
+    // Redundant clutter cards must stay hidden
+    assertTrue(composeTestRule.onAllNodes(androidx.compose.ui.test.hasText("No saved TVs yet")).fetchSemanticsNodes().isEmpty())
+    assertTrue(composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("discovery_radar_animation")).fetchSemanticsNodes().isEmpty())
+  }
+
+  @Test
+  @Config(sdk = [36], qualifiers = "w360dp-h640dp-port")
+  fun tvInputSourceSheetAndInputButtonsTriggerSourceSwitcherAndEmitDirectHdmiKeycodes() {
+    val sentKeys = mutableListOf<com.example.proto.remote.RemoteKeyCode>()
+    var openSourcesCount = 0
+    var showSheet by androidx.compose.runtime.mutableStateOf(false)
+    composeTestRule.setContent {
+      YvTvRemoteTheme {
+        Box(modifier = Modifier.fillMaxSize()) {
+          RemoteControlScreen(
+            uiState =
+              RemoteUiState(
+                showConnectionHub = false,
+                connectionStatus =
+                  ConnectionStatus.Connected(
+                    displayName = "Living Room TV",
+                    deviceName = "Living Room TV",
+                    ipAddress = "192.168.1.5",
+                    port = 6466,
+                  ),
+                inputMode = RemoteInputMode.DPAD,
+              ),
+            onOpenConnectionHub = {},
+            onOpenCustomizeUi = {},
+            onOpenSettings = {},
+            onOpenInputSources = {
+              openSourcesCount++
+              showSheet = true
+            },
+            onSwitchInputMode = {},
+            onSendKey = { key, _ -> sentKeys.add(key) },
+            onLaunchShortcut = {},
+          )
+          if (showSheet) {
+            com.example.remote.ui.TvInputSourceSheet(
+              onSendKey = { key, _ -> sentKeys.add(key) },
+              onDismiss = { showSheet = false },
+            )
+          }
+        }
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // Tap primary Input button -> opens source sheet
+    composeTestRule.onNodeWithTag("btn_input").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(1, openSourcesCount)
+    composeTestRule.onNodeWithTag("tv_input_source_sheet").assertIsDisplayed()
+
+    // Tap HDMI 2 inside source sheet -> emits KEYCODE_TV_INPUT_HDMI_2 and closes sheet
+    composeTestRule.onNodeWithTag("input_source_hdmi_2").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    assertTrue(sentKeys.contains(com.example.proto.remote.RemoteKeyCode.KEYCODE_TV_INPUT_HDMI_2))
+    composeTestRule.onNodeWithTag("tv_input_source_sheet").assertDoesNotExist()
+
+    // Swipe to Number/TV-AV pad and tap TV / AV button -> also opens source sheet
+    composeTestRule.onNodeWithTag("pad_horizontal_pager").performTouchInput { swipeLeft() }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("num_btn_tv_input").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(2, openSourcesCount)
+    composeTestRule.onNodeWithTag("tv_input_source_sheet").assertIsDisplayed()
   }
 
   @Test

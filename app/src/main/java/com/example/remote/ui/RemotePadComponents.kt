@@ -715,6 +715,7 @@ fun SwipeableInputPadPager(
   onKey: (RemoteKeyCode, FeedbackCue) -> Unit,
   onKeyHoldStart: (RemoteKeyCode, FeedbackCue) -> Unit = { _, _ -> },
   onKeyHoldEnd: (RemoteKeyCode) -> Unit = {},
+  onOpenInputSources: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
   pagerState: PagerState = rememberPagerState(pageCount = { 2 }),
   compact: Boolean = false,
@@ -761,6 +762,7 @@ fun SwipeableInputPadPager(
             onKey = onKey,
             onKeyHoldStart = onKeyHoldStart,
             onKeyHoldEnd = onKeyHoldEnd,
+            onOpenInputSources = onOpenInputSources,
             compact = compact,
             targetHeight = targetPodSize,
           )
@@ -838,6 +840,7 @@ fun NumberAndTvSourcePad(
   onKey: (RemoteKeyCode, FeedbackCue) -> Unit,
   onKeyHoldStart: (RemoteKeyCode, FeedbackCue) -> Unit = { _, _ -> },
   onKeyHoldEnd: (RemoteKeyCode) -> Unit = {},
+  onOpenInputSources: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
   compact: Boolean = false,
   targetHeight: Dp = Dp.Unspecified,
@@ -906,9 +909,25 @@ fun NumberAndTvSourcePad(
       horizontalArrangement = Arrangement.spacedBy(colGap),
     ) {
       TactileKeyButton(
-        onClick = { onKey(RemoteKeyCode.KEYCODE_TV_INPUT, FeedbackCue.NAV_TICK) },
-        onHoldStart = { onKeyHoldStart(RemoteKeyCode.KEYCODE_TV_INPUT, FeedbackCue.NAV_TICK) },
-        onHoldEnd = { onKeyHoldEnd(RemoteKeyCode.KEYCODE_TV_INPUT) },
+        onClick = {
+          if (onOpenInputSources != null) {
+            onOpenInputSources()
+          } else {
+            onKey(RemoteKeyCode.KEYCODE_TV_INPUT, FeedbackCue.NAV_TICK)
+          }
+        },
+        onHoldStart = {
+          if (onOpenInputSources != null) {
+            onOpenInputSources()
+          } else {
+            onKeyHoldStart(RemoteKeyCode.KEYCODE_TV_INPUT, FeedbackCue.NAV_TICK)
+          }
+        },
+        onHoldEnd = {
+          if (onOpenInputSources == null) {
+            onKeyHoldEnd(RemoteKeyCode.KEYCODE_TV_INPUT)
+          }
+        },
         contentDescription = "TV AV HDMI Input",
         shape = keyShape,
         containerColor = MaterialTheme.colorScheme.surface,
@@ -987,6 +1006,7 @@ fun PrimaryNavigationRow(
   onKey: (RemoteKeyCode, FeedbackCue) -> Unit,
   onKeyHoldStart: (RemoteKeyCode, FeedbackCue) -> Unit = { _, _ -> },
   onKeyHoldEnd: (RemoteKeyCode) -> Unit = {},
+  onOpenInputSources: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
   compact: Boolean = false,
   targetButtonHeight: Dp = Dp.Unspecified,
@@ -1046,9 +1066,25 @@ fun PrimaryNavigationRow(
         modifier = Modifier.weight(1f).height(btnHeight),
       )
       TactileKeyButton(
-        onClick = { onKey(RemoteKeyCode.KEYCODE_TV_INPUT, FeedbackCue.NAV_TICK) },
-        onHoldStart = { onKeyHoldStart(RemoteKeyCode.KEYCODE_TV_INPUT, FeedbackCue.NAV_TICK) },
-        onHoldEnd = { onKeyHoldEnd(RemoteKeyCode.KEYCODE_TV_INPUT) },
+        onClick = {
+          if (onOpenInputSources != null) {
+            onOpenInputSources()
+          } else {
+            onKey(RemoteKeyCode.KEYCODE_TV_INPUT, FeedbackCue.NAV_TICK)
+          }
+        },
+        onHoldStart = {
+          if (onOpenInputSources != null) {
+            onOpenInputSources()
+          } else {
+            onKeyHoldStart(RemoteKeyCode.KEYCODE_TV_INPUT, FeedbackCue.NAV_TICK)
+          }
+        },
+        onHoldEnd = {
+          if (onOpenInputSources == null) {
+            onKeyHoldEnd(RemoteKeyCode.KEYCODE_TV_INPUT)
+          }
+        },
         contentDescription = "Input",
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier.weight(1f).height(btnHeight).testTag("btn_input"),

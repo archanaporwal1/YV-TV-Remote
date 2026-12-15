@@ -393,6 +393,7 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
                 onOpenOttApps = { viewModel.openOttAppsSheet(true) },
                 onOpenSearch = { viewModel.openSearchSheet(true) },
                 onOpenVoiceInput = triggerVoiceInputFlow,
+                onOpenInputSources = { viewModel.onInputSourcePressed() },
                 onSwitchInputMode = { viewModel.setInputMode(it) },
                 onSendKey = { keyCode, cue -> viewModel.sendKey(keyCode, cue) },
                 onKeyHoldStart = { keyCode, cue -> viewModel.onKeyHoldStart(keyCode, cue) },
@@ -677,6 +678,13 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
     )
   }
 
+  if (uiState.showInputSourceSheet) {
+    TvInputSourceSheet(
+      onSendKey = { keyCode, cue -> viewModel.sendKey(keyCode, cue) },
+      onDismiss = { viewModel.openInputSourceSheet(false) },
+    )
+  }
+
   activeLegalTopic?.let { topic ->
     LegalHelpModalSheet(
       initialTopic = topic,
@@ -700,6 +708,7 @@ fun RemoteControlScreen(
   onOpenOttApps: () -> Unit = {},
   onOpenSearch: () -> Unit = {},
   onOpenVoiceInput: () -> Unit = {},
+  onOpenInputSources: (() -> Unit)? = null,
   onSwitchInputMode: (RemoteInputMode) -> Unit,
   onSendKey: (RemoteKeyCode, FeedbackCue) -> Unit,
   onKeyHoldStart: (RemoteKeyCode, FeedbackCue) -> Unit = { _, _ -> },
@@ -907,6 +916,7 @@ fun RemoteControlScreen(
                   onKey = onSendKey,
                   onKeyHoldStart = onKeyHoldStart,
                   onKeyHoldEnd = onKeyHoldEnd,
+                  onOpenInputSources = onOpenInputSources,
                   compact = compact,
                   targetPodSize = adaptivePodSize,
                 )
@@ -915,6 +925,7 @@ fun RemoteControlScreen(
                     onKey = onSendKey,
                     onKeyHoldStart = onKeyHoldStart,
                     onKeyHoldEnd = onKeyHoldEnd,
+                    onOpenInputSources = onOpenInputSources,
                     compact = compact,
                     targetButtonHeight = adaptiveNavHeight,
                   )
@@ -958,7 +969,7 @@ fun RemoteControlScreen(
                     columns = uiPrefs.shortcutColumns,
                     compact = compact,
                     verifiedOnTvIds = uiState.verifiedOnTvShortcutIds,
-                    onOpenCustomize = null,
+                    onOpenCustomize = onOpenCustomizeUi,
                     onAddOttApp = null,
                   )
                 }
@@ -1009,6 +1020,7 @@ fun RemoteControlScreen(
                 onKey = onSendKey,
                 onKeyHoldStart = onKeyHoldStart,
                 onKeyHoldEnd = onKeyHoldEnd,
+                onOpenInputSources = onOpenInputSources,
                 compact = compact,
                 targetPodSize = adaptivePodSize,
               )
@@ -1018,6 +1030,7 @@ fun RemoteControlScreen(
                   onKey = onSendKey,
                   onKeyHoldStart = onKeyHoldStart,
                   onKeyHoldEnd = onKeyHoldEnd,
+                  onOpenInputSources = onOpenInputSources,
                   compact = compact,
                   targetButtonHeight = adaptiveNavHeight,
                 )
@@ -1058,7 +1071,7 @@ fun RemoteControlScreen(
                   columns = uiPrefs.shortcutColumns,
                   compact = compact,
                   verifiedOnTvIds = uiState.verifiedOnTvShortcutIds,
-                  onOpenCustomize = null,
+                  onOpenCustomize = onOpenCustomizeUi,
                   onAddOttApp = null,
                 )
               }

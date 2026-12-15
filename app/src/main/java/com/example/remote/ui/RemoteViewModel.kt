@@ -140,6 +140,7 @@ data class RemoteUiState(
   val showCustomizeUiSheet: Boolean = false,
   val showOttAppsSheet: Boolean = false,
   val showSearchSheet: Boolean = false,
+  val showInputSourceSheet: Boolean = false,
   val isTvKeyboardOpen: Boolean = false,
   val tvSearchDraft: String = "",
   val activeTvAppLabel: String = "",
@@ -228,6 +229,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     observeSslCredentials()
     observeDiscovery()
     observeRemoteSession()
+    observeKeyRejectionEvents()
     observeConnectionLatency()
     observeActiveTvAppLabel()
     observeTvVolumeState()
@@ -246,6 +248,41 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         runCatching { task() }.onFailure { err ->
           if (err is CancellationException) throw err
           if (err is VirtualMachineError) throw err
+        }
+      }
+    }
+  }
+
+  private fun observeKeyRejectionEvents() {
+    viewModelScope.launch(safeCoroutineHandler) {
+      remoteClient.keyRejectionEvents.collect { rejectedKey ->
+        when (rejectedKey) {
+          RemoteKeyCode.KEYCODE_TV_INPUT -> {
+            _uiState.update {
+              it.copy(
+                showInputSourceSheet = true,
+                statusBannerMessage = "TV rejected Input toggle — choose HDMI / AV source below",
+              )
+            }
+          }
+          RemoteKeyCode.KEYCODE_TV_INPUT_HDMI_1,
+          RemoteKeyCode.KEYCODE_TV_INPUT_HDMI_2,
+          RemoteKeyCode.KEYCODE_TV_INPUT_HDMI_3,
+          RemoteKeyCode.KEYCODE_TV_INPUT_HDMI_4,
+          RemoteKeyCode.KEYCODE_TV_INPUT_COMPOSITE_1,
+          RemoteKeyCode.KEYCODE_TV_INPUT_COMPOSITE_2,
+          RemoteKeyCode.KEYCODE_TV_INPUT_COMPONENT_1,
+          RemoteKeyCode.KEYCODE_TV_INPUT_COMPONENT_2,
+          RemoteKeyCode.KEYCODE_TV_INPUT_VGA_1,
+          RemoteKeyCode.KEYCODE_STB_INPUT,
+          RemoteKeyCode.KEYCODE_AVR_INPUT, -> {
+            _uiState.update {
+              it.copy(
+                statusBannerMessage = "Direct port key wasn't supported by this TV — try Input Menu + D-Pad.",
+              )
+            }
+          }
+          else -> Unit
         }
       }
     }
@@ -1788,6 +1825,16 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   fun openOttAppsSheet(show: Boolean) {
     feedbackManager.trigger(FeedbackCue.NAV_TICK, _uiState.value.settings)
     _uiState.update { it.copy(showOttAppsSheet = show) }
+  }
+
+  fun openInputSourceSheet(show: Boolean) {
+    feedbackManager.trigger(FeedbackCue.NAV_TICK, _uiState.value.settings)
+    _uiState.update { it.copy(showInputSourceSheet = show) }
+  }
+
+  fun onInputSourcePressed() {
+    sendKey(RemoteKeyCode.KEYCODE_TV_INPUT, FeedbackCue.NAV_TICK)
+    _uiState.update { it.copy(showInputSourceSheet = true) }
   }
 
   fun openSearchSheet(show: Boolean) {

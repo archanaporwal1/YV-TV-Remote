@@ -264,7 +264,7 @@ fun WelcomeLandingScreen(
           ) {
             Image(
               painter = painterResource(id = R.drawable.yv_remote_logo),
-              contentDescription = "YV-TV Remote App Logo",
+              contentDescription = "Smart TV Remote App Logo",
               contentScale = ContentScale.Crop,
               modifier = Modifier.fillMaxSize().testTag("welcome_logo_image"),
             )
@@ -276,7 +276,7 @@ fun WelcomeLandingScreen(
           verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           Text(
-            text = "YV-TV Remote",
+            text = "Smart TV Remote",
             style = MaterialTheme.typography.headlineLarge,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground,
@@ -432,7 +432,7 @@ fun LegalHelpModalSheet(
     val mailUri =
       (
         "mailto:$SUPPORT_EMAIL_ADDRESS?subject=" +
-          Uri.encode("YV-TV Remote Support (v${BuildConfig.VERSION_NAME})")
+          Uri.encode("Smart TV Remote Support (v${BuildConfig.VERSION_NAME})")
       ).toUri()
     val intent = Intent(Intent.ACTION_SENDTO, mailUri)
     val launched = runCatching { context.startActivity(intent) }
@@ -470,7 +470,7 @@ fun LegalHelpModalSheet(
             style = MaterialTheme.typography.headlineSmall,
           )
           Text(
-            text = "YV-TV Remote v${BuildConfig.VERSION_NAME} • YourView ($BRAND_WEBSITE_HOST)",
+            text = "Smart TV Remote v${BuildConfig.VERSION_NAME} • YourView ($BRAND_WEBSITE_HOST)",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -544,7 +544,7 @@ fun LegalHelpModalSheet(
                 title = "1. Connecting & Pairing Your Android TV",
                 body =
                   "Make sure your phone and Android TV / Google TV are connected to the same Wi-Fi network. " +
-                    "Open YV-TV Remote and tap Scan Wi-Fi (or use Manual IP on port 6466). When prompted, " +
+                    "Open Smart TV Remote and tap Scan Wi-Fi (or use Manual IP on port 6466). When prompted, " +
                     "enter the 6-character hexadecimal code displayed on your TV screen to complete encrypted TLS pairing.",
               )
             }
@@ -552,7 +552,7 @@ fun LegalHelpModalSheet(
               PolicyInfoCard(
                 title = "2. Auto-Reconnect & Sleep Wake Tips",
                 body =
-                  "YV-TV Remote saves your paired certificate locally and automatically reconnects when returning " +
+                  "Smart TV Remote saves your paired certificate locally and automatically reconnects when returning " +
                     "from another app or waking from sleep. If a TV does not wake over Wi-Fi, enable Networked Standby " +
                     "(or disable deep Wi-Fi power saving) in your TV's Network/Power settings and verify router AP/Client Isolation is off.",
               )
@@ -586,7 +586,7 @@ fun LegalHelpModalSheet(
                 icon = Icons.Rounded.PrivacyTip,
                 title = "Overview — Privacy First, Local Only",
                 body =
-                  "YV-TV Remote is developed by YourView ($BRAND_WEBSITE_HOST). The app operates strictly over your local " +
+                  "Smart TV Remote is developed by YourView ($BRAND_WEBSITE_HOST). The app operates strictly over your local " +
                     "Wi-Fi network to control compatible Android TV and Google TV devices. We do not require an account, " +
                     "we do not display third-party ads, and we do not collect, sell, or upload analytics or personal browsing history.",
               )
@@ -612,10 +612,10 @@ fun LegalHelpModalSheet(
                     "to discover _androidtvremote2._tcp TVs on your local Wi-Fi via mDNS.\n" +
                     "• Wi-Fi & Multicast State: Used to bind sockets to Wi-Fi and receive TV discovery announcements.\n" +
                     "• Clipboard Access (On-Tap Only): Read only when you explicitly tap the Paste button in TV Search or Keyboard mode; " +
-                    "YV-TV Remote never reads or monitors your clipboard in the background.\n" +
+                    "Smart TV Remote never reads or monitors your clipboard in the background.\n" +
                     "• Microphone (RECORD_AUDIO — Optional): Requested only when you open Voice Control and tap the mic button. " +
                     "Spoken audio is processed by your device's Android Speech Recognition service to match remote actions. " +
-                    "YV-TV Remote does not record in the background or send audio to YourView servers.\n" +
+                    "Smart TV Remote does not record in the background or send audio to YourView servers.\n" +
                     "• Vibration: Used strictly for optional tactile button haptics.",
               )
             }
@@ -624,7 +624,7 @@ fun LegalHelpModalSheet(
                 title = "Data Retention & Deletion",
                 body =
                   "You can edit or delete saved TVs, profiles, and custom shortcuts inside the app at any time. " +
-                    "Uninstalling YV-TV Remote or clearing app storage permanently removes all local preferences and TLS pairing keys.",
+                    "Uninstalling Smart TV Remote or clearing app storage permanently removes all local preferences and TLS pairing keys.",
               )
             }
             item {
@@ -646,7 +646,7 @@ fun LegalHelpModalSheet(
                 icon = Icons.Rounded.Description,
                 title = "1. Authorized Local Network Use",
                 body =
-                  "By using YV-TV Remote, you agree to pair and control only Android TV or Google TV devices that you own " +
+                  "By using Smart TV Remote, you agree to pair and control only Android TV or Google TV devices that you own " +
                     "or have explicit permission from the owner to operate on your local Wi-Fi network.",
               )
             }
@@ -654,7 +654,7 @@ fun LegalHelpModalSheet(
               PolicyInfoCard(
                 title = "2. Compatibility & Service Availability",
                 body =
-                  "YV-TV Remote communicates using the local Android TV Remote Protocol v2 (TLS ports 6466/6467). " +
+                  "Smart TV Remote communicates using the local Android TV Remote Protocol v2 (TLS ports 6466/6467). " +
                     "Connectivity depends on your Wi-Fi network stability, router multicast settings, and your TV manufacturer's firmware. " +
                     "The app is provided \"AS IS\" without warranties of uninterrupted operation.",
               )

@@ -17,7 +17,7 @@ enum class AppThemeMode(
 
   companion object {
     fun fromKey(key: String?): AppThemeMode =
-      entries.firstOrNull { it.storageKey.equals(key, ignoreCase = true) } ?: SYSTEM
+      entries.firstOrNull { it.storageKey.equals(key, ignoreCase = true) } ?: LIGHT
   }
 }
 
@@ -162,7 +162,7 @@ fun isThemeDark(themeMode: AppThemeMode): Boolean =
 
 @Composable
 fun YvTvRemoteTheme(
-  themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+  themeMode: AppThemeMode = AppThemeMode.LIGHT,
   accentTheme: RemoteAccentTheme = RemoteAccentTheme.ELECTRIC_CYAN,
   content: @Composable () -> Unit,
 ) {

@@ -1,8 +1,9 @@
-name: Build & Publish Smart TV Remote APK
+name: Build & Publish Smart TV Remote
 
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   workflow_dispatch:
 
 permissions:
@@ -40,15 +41,23 @@ jobs:
         id: keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          VER="1.0.${{ github.run_number }}"
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG_NAME="${{ github.ref_name }}"
+            VER="${TAG_NAME#v}"
+          else
+            TAG_NAME=""
+            VER="1.0.${{ github.run_number }}"
+          fi
           echo "VER=$VER" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${TAG_NAME:-v${VER}}" >> "$GITHUB_ENV"
 
-          if [ -n "${KEYSTORE_BASE64// /}" ]; then
-            PASS="${KEYSTORE_PASSWORD:-TvRemotePermanent2026}"
+          PASS="${STORE_PASSWORD:-$KEYSTORE_PASSWORD}"
+          if [ -n "${KEYSTORE_BASE64// /}" ] && [ -n "$PASS" ]; then
             echo "$KEYSTORE_BASE64" | tr -d ' \n\r' | base64 -d > my-upload-key.jks
             keytool -list -keystore my-upload-key.jks -storepass "$PASS"
             DETECTED_ALIAS="$(keytool -list -keystore my-upload-key.jks -storepass "$PASS" | awk -F',' '/PrivateKeyEntry/{gsub(/^[ \t]+|[ \t]+$/, "", $1); print $1; exit}')"
@@ -56,23 +65,24 @@ jobs:
             echo "has_release_keystore=true" >> "$GITHUB_OUTPUT"
             echo "final_alias=$FINAL_ALIAS" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::KEYSTORE_BASE64 secret is not configured; building debug-signed APK only."
+            echo "::warning::KEYSTORE_BASE64 or STORE_PASSWORD secret is not configured; building debug-signed APK only."
             echo "has_release_keystore=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build & sign APK
+      - name: Build & sign APK + AAB
         env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
 
           if [ "${{ steps.keystore.outputs.has_release_keystore }}" = "true" ]; then
-            PASS="${KEYSTORE_PASSWORD:-TvRemotePermanent2026}"
+            PASS="${STORE_PASSWORD:-$KEYSTORE_PASSWORD}"
             KEYPASS="${KEY_PASSWORD:-$PASS}"
             FINAL_ALIAS="${{ steps.keystore.outputs.final_alias }}"
 
-            # Build unsigned release APK + AAB so apksigner/jarsigner can sign with any configured key alias
+            # Build unsigned release APK + AAB so apksigner/jarsigner can sign with the configured upload key alias
             sed -i 's/signingConfig = signingConfigs.getByName("release")//g' app/build.gradle.kts
             gradle :app:assembleRelease :app:bundleRelease -PAPP_VERSION_CODE="${{ github.run_number }}" -PAPP_VERSION_NAME="${VER}"
 
@@ -84,33 +94,33 @@ jobs:
               --ks-pass "pass:$PASS" \
               --ks-key-alias "$FINAL_ALIAS" \
               --key-pass "pass:$KEYPASS" \
-              --out "YV-TV-Remote-v${VER}.apk" \
+              --out "Smart-TV-Remote-v${VER}.apk" \
               aligned.apk
-            "$BT/apksigner" verify "YV-TV-Remote-v${VER}.apk"
+            "$BT/apksigner" verify "Smart-TV-Remote-v${VER}.apk"
 
             AAB="$(find app/build/outputs/bundle/release -name '*.aab' | head -n 1)"
-            cp "$AAB" "YV-TV-Remote-v${VER}.aab"
+            cp "$AAB" "Smart-TV-Remote-v${VER}.aab"
             jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
               -keystore my-upload-key.jks \
               -storepass "$PASS" \
               -keypass "$KEYPASS" \
-              "YV-TV-Remote-v${VER}.aab" \
+              "Smart-TV-Remote-v${VER}.aab" \
               "$FINAL_ALIAS"
-            jarsigner -verify "YV-TV-Remote-v${VER}.aab"
+            jarsigner -verify "Smart-TV-Remote-v${VER}.aab"
 
-            echo "APK_PATH=YV-TV-Remote-v${VER}.apk" >> "$GITHUB_ENV"
-            echo "AAB_PATH=YV-TV-Remote-v${VER}.aab" >> "$GITHUB_ENV"
+            echo "APK_PATH=Smart-TV-Remote-v${VER}.apk" >> "$GITHUB_ENV"
+            echo "AAB_PATH=Smart-TV-Remote-v${VER}.aab" >> "$GITHUB_ENV"
           else
             gradle :app:assembleDebug -PAPP_VERSION_CODE="${{ github.run_number }}" -PAPP_VERSION_NAME="${VER}"
             APK="$(find app/build/outputs/apk/debug -name '*.apk' | head -n 1)"
-            cp "$APK" "YV-TV-Remote-v${VER}-debug.apk"
-            echo "APK_PATH=YV-TV-Remote-v${VER}-debug.apk" >> "$GITHUB_ENV"
+            cp "$APK" "Smart-TV-Remote-v${VER}-debug.apk"
+            echo "APK_PATH=Smart-TV-Remote-v${VER}-debug.apk" >> "$GITHUB_ENV"
           fi
 
       - name: Upload APK & Play Bundle artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: yv-tv-remote-release
+          name: smart-tv-remote-release
           path: |
             ${{ env.APK_PATH }}
             ${{ env.AAB_PATH }}
@@ -119,8 +129,8 @@ jobs:
         if: steps.keystore.outputs.has_release_keystore == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ env.VER }}
-          name: YV TV Remote v${{ env.VER }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: Smart TV Remote v${{ env.VER }}
           files: |
             ${{ env.APK_PATH }}
             ${{ env.AAB_PATH }}

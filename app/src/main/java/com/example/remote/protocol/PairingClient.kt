@@ -188,7 +188,7 @@ class PairingClient(
         val baseDeviceName =
           listOfNotNull(Build.MANUFACTURER, Build.MODEL)
             .joinToString(" ")
-            .ifBlank { "YV-TV Remote" }
+            .ifBlank { "Smart TV Remote" }
         val deviceTag = certificateManager.getClientDeviceTag().take(4)
         val deviceName =
           if (deviceTag.isNotEmpty()) "$baseDeviceName ($deviceTag)"

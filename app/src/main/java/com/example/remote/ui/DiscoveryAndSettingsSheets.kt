@@ -180,14 +180,14 @@ fun ConnectionHubView(
             ) {
               Image(
                 painter = painterResource(id = R.drawable.yv_remote_logo),
-                contentDescription = "YV-TV Remote Logo",
+                contentDescription = "Smart TV Remote Logo",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(13.dp)),
               )
             }
             Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = "YV-TV Remote",
+                text = "Smart TV Remote",
                 style =
                   if (compactHeader) MaterialTheme.typography.titleLarge
                   else MaterialTheme.typography.headlineMedium,
@@ -1804,7 +1804,7 @@ fun SettingsModalSheet(
           verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
           Text(
-            text = "YV-TV Remote • YourView",
+            text = "Smart TV Remote • YourView",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )

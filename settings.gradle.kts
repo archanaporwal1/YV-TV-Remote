@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "YV-TV Remote"
+rootProject.name = "Smart TV Remote"
 
 include(":app")

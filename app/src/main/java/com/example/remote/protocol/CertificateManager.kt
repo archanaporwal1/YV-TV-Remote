@@ -66,7 +66,8 @@ class CertificateManager(
     val existing = ensureClientIdentityInternal(forceRegenerate = false)
     val cert = existing.getCertificate(KEY_ALIAS) as? X509Certificate
     val subjectDn = cert?.subjectX500Principal?.name.orEmpty()
-    val hasUniqueSuffix = Regex("CN=YV-TV Remote-[0-9A-Fa-f]{8}\\b").containsMatchIn(subjectDn)
+    val hasUniqueSuffix =
+      Regex("CN=(?:Smart TV Remote|YV-TV Remote)-[0-9A-Fa-f]{8}\\b").containsMatchIn(subjectDn)
     return if (hasUniqueSuffix) {
       existing
     } else {
@@ -226,7 +227,7 @@ class CertificateManager(
     val deviceTagBytes = ByteArray(4)
     SecureRandom().nextBytes(deviceTagBytes)
     val deviceTag = deviceTagBytes.joinToString("") { "%02X".format(it) }
-    val subjectCn = "CN=YV-TV Remote-$deviceTag, O=YourView, OU=yourview.in"
+    val subjectCn = "CN=Smart TV Remote-$deviceTag, O=YourView, OU=yourview.in"
     val subject = X500Name(subjectCn)
     val certBuilder =
       JcaX509v3CertificateBuilder(
@@ -291,7 +292,7 @@ class CertificateManager(
 
   private fun extractDeviceTag(cert: X509Certificate?): String {
     val subjectDn = cert?.subjectX500Principal?.name.orEmpty()
-    val match = Regex("CN=YV-TV Remote-([0-9A-Fa-f]{8})\\b").find(subjectDn)
+    val match = Regex("CN=(?:Smart TV Remote|YV-TV Remote)-([0-9A-Fa-f]{8})\\b").find(subjectDn)
     return match?.groupValues?.getOrNull(1)?.uppercase().orEmpty()
   }
 

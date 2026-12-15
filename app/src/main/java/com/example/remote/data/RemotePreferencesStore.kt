@@ -54,7 +54,7 @@ enum class UiLayoutPreset(val label: String) {
 
 data class RemoteUiPreferences(
   val defaultPadMode: PreferredPadMode = PreferredPadMode.DPAD,
-  val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+  val themeMode: AppThemeMode = AppThemeMode.LIGHT,
   val accentTheme: RemoteAccentTheme = RemoteAccentTheme.ELECTRIC_CYAN,
   val compactMode: Boolean = false,
   val showNavigationRow: Boolean = true,
@@ -354,7 +354,7 @@ class RemotePreferencesStore(context: Context) {
         }
       RemoteUiPreferences(
         defaultPadMode = PreferredPadMode.fromKey(obj.optString("defaultPadMode", "DPAD")),
-        themeMode = AppThemeMode.fromKey(obj.optString("themeMode", "system")),
+        themeMode = AppThemeMode.fromKey(obj.optString("themeMode", "light")),
         accentTheme = RemoteAccentTheme.fromKey(obj.optString("accentTheme", "cyan")),
         compactMode = obj.optBoolean("compactMode", false),
         showNavigationRow = obj.optBoolean("showNavigationRow", true),

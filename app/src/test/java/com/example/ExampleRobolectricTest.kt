@@ -24,7 +24,11 @@ class ExampleRobolectricTest {
   fun `read string from context`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
-    assertEquals("YV-TV Remote", appName)
+    assertEquals("Smart TV Remote", appName)
+    assertEquals(
+      com.example.ui.theme.AppThemeMode.LIGHT,
+      RemotePreferencesStore(context).loadUiPreferences().themeMode,
+    )
   }
 
   @Test
@@ -1913,8 +1917,8 @@ class ExampleRobolectricTest {
       assertEquals(8, tagA.length)
       assertEquals(8, tagB.length)
       assertTrue("Expected distinct per-device certificate tags, got $tagA vs $tagB", tagA != tagB)
-      assertTrue(certA.subjectX500Principal.name.contains("YV-TV Remote-$tagA"))
-      assertTrue(certB.subjectX500Principal.name.contains("YV-TV Remote-$tagB"))
+      assertTrue(certA.subjectX500Principal.name.contains("Smart TV Remote-$tagA"))
+      assertTrue(certB.subjectX500Principal.name.contains("Smart TV Remote-$tagB"))
       assertTrue(certA.subjectX500Principal.name != certB.subjectX500Principal.name)
 
       // Calling ensureUniqueIdentityForPairing again must keep the same identity (no forced re-pair)

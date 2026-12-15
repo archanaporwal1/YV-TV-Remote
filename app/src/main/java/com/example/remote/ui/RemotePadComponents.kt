@@ -27,6 +27,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -57,6 +61,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -85,17 +90,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.sp
 import com.example.proto.remote.RemoteKeyCode
 import com.example.remote.data.TvAppShortcut
 import com.example.remote.data.TvAppShortcuts
 import com.example.remote.feedback.FeedbackCue
 import com.example.remote.protocol.TvVolumeState
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
-private const val HOLD_ACTIVATION_THRESHOLD_MS = 260L
+private const val HOLD_ACTIVATION_THRESHOLD_MS = 210L
 
 @Composable
 fun Modifier.holdableRemoteGesture(
@@ -266,12 +273,13 @@ fun ClassicDPadPod(
   val podSize =
     if (targetSize.isSpecified) targetSize.coerceIn(140.dp, 310.dp)
     else if (compact) 212.dp else 248.dp
-  val ringSize = podSize * 0.92f
-  val padInset = podSize * 0.052f
-  val armLength = podSize * 0.315f
-  val armBreadth = (podSize * 0.228f).coerceAtLeast(48.dp)
-  val centerSize = podSize * 0.336f
-  val arrowSize = (podSize * 0.132f).coerceIn(22.dp, 38.dp)
+  val ringSize = podSize * 0.94f
+  val padInset = (podSize * 0.032f).coerceIn(2.dp, 10.dp)
+  val centerGap = if (podSize < 176.dp) 4.dp else 6.dp
+  val centerSize = (podSize * 0.30f).coerceIn(48.dp, 88.dp)
+  val armBreadth = ((podSize - centerSize) / 2f - padInset - centerGap).coerceAtLeast(40.dp)
+  val armLength = centerSize
+  val arrowSize = (armBreadth * 0.46f).coerceIn(20.dp, 36.dp)
 
   val glowColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
   val spokeColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
@@ -303,7 +311,7 @@ fun ClassicDPadPod(
     ) {
       Canvas(modifier = Modifier.fillMaxSize()) {
         val outerR = size.minDimension * 0.47f
-        val innerR = size.minDimension * 0.21f
+        val innerR = ((centerSize / 2f) + 2.dp).toPx().coerceAtMost(outerR * 0.72f)
         val angles = listOf(45.0, 135.0, 225.0, 315.0)
         angles.forEach { deg ->
           val rad = Math.toRadians(deg)
@@ -503,8 +511,8 @@ fun TouchpadSurfacePod(
         }
         .pointerInput(thresholdPx) {
           val touchSlop = viewConfiguration.touchSlop
-          val holdTimeoutMs = viewConfiguration.longPressTimeoutMillis.coerceIn(280L, 460L)
-          val doubleTapTimeoutMs = viewConfiguration.doubleTapTimeoutMillis.coerceIn(180L, 260L)
+          val holdTimeoutMs = viewConfiguration.longPressTimeoutMillis.coerceIn(260L, 420L)
+          val doubleTapTimeoutMs = viewConfiguration.doubleTapTimeoutMillis.coerceIn(135L, 180L)
           awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             isFingerDown = true
@@ -695,6 +703,279 @@ fun TouchpadSurfacePod(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
           modifier = Modifier.padding(horizontal = 16.dp).testTag("touchpad_gesture_label"),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+fun SwipeableInputPadPager(
+  inputMode: RemoteInputMode,
+  onKey: (RemoteKeyCode, FeedbackCue) -> Unit,
+  onKeyHoldStart: (RemoteKeyCode, FeedbackCue) -> Unit = { _, _ -> },
+  onKeyHoldEnd: (RemoteKeyCode) -> Unit = {},
+  modifier: Modifier = Modifier,
+  pagerState: PagerState = rememberPagerState(pageCount = { 2 }),
+  compact: Boolean = false,
+  targetPodSize: Dp = Dp.Unspecified,
+) {
+  val scope = rememberCoroutineScope()
+  val isCompactPod = targetPodSize.isSpecified && targetPodSize < 176.dp
+  val dotsTopGap = if (isCompactPod) 3.dp else 5.dp
+  val allowHorizontalSwipe = inputMode != RemoteInputMode.TOUCHPAD || pagerState.currentPage != 0
+
+  Column(
+    modifier = modifier.fillMaxWidth(),
+    horizontalAlignment = Alignment.CenterHorizontally,
+  ) {
+    HorizontalPager(
+      state = pagerState,
+      userScrollEnabled = allowHorizontalSwipe,
+      modifier = Modifier.fillMaxWidth().testTag("pad_horizontal_pager"),
+    ) { page ->
+      Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+      ) {
+        if (page == 0) {
+          if (inputMode == RemoteInputMode.DPAD) {
+            ClassicDPadPod(
+              onKey = onKey,
+              onKeyHoldStart = onKeyHoldStart,
+              onKeyHoldEnd = onKeyHoldEnd,
+              compact = compact,
+              targetSize = targetPodSize,
+            )
+          } else {
+            TouchpadSurfacePod(
+              onKey = onKey,
+              onKeyHoldStart = onKeyHoldStart,
+              onKeyHoldEnd = onKeyHoldEnd,
+              compact = compact,
+              targetHeight = targetPodSize,
+            )
+          }
+        } else {
+          NumberAndTvSourcePad(
+            onKey = onKey,
+            onKeyHoldStart = onKeyHoldStart,
+            onKeyHoldEnd = onKeyHoldEnd,
+            compact = compact,
+            targetHeight = targetPodSize,
+          )
+        }
+      }
+    }
+
+    Spacer(Modifier.height(dotsTopGap))
+
+    Row(
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      modifier = Modifier.height(16.dp).testTag("pad_pager_dots"),
+    ) {
+      val pageZeroSelected = pagerState.currentPage == 0
+      val pageOneSelected = pagerState.currentPage == 1
+
+      Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+          Modifier
+            .clip(CircleShape)
+            .clickable {
+              scope.launch { pagerState.animateScrollToPage(0) }
+            }
+            .padding(horizontal = 6.dp, vertical = 3.dp)
+            .semantics {
+              contentDescription = if (inputMode == RemoteInputMode.DPAD) "D-Pad page" else "Touchpad page"
+            }
+            .testTag("pad_dot_dpad"),
+      ) {
+        Box(
+          modifier =
+            Modifier
+              .size(width = if (pageZeroSelected) 16.dp else 7.dp, height = 7.dp)
+              .clip(CircleShape)
+              .background(
+                if (pageZeroSelected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outlineVariant
+              ),
+        )
+      }
+
+      Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+          Modifier
+            .clip(CircleShape)
+            .clickable {
+              scope.launch { pagerState.animateScrollToPage(1) }
+            }
+            .padding(horizontal = 6.dp, vertical = 3.dp)
+            .semantics {
+              contentDescription = "Number pad, TV AV HDMI, and Menu page"
+            }
+            .testTag("pad_dot_numbers"),
+      ) {
+        Box(
+          modifier =
+            Modifier
+              .size(width = if (pageOneSelected) 16.dp else 7.dp, height = 7.dp)
+              .clip(CircleShape)
+              .background(
+                if (pageOneSelected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outlineVariant
+              ),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+fun NumberAndTvSourcePad(
+  onKey: (RemoteKeyCode, FeedbackCue) -> Unit,
+  onKeyHoldStart: (RemoteKeyCode, FeedbackCue) -> Unit = { _, _ -> },
+  onKeyHoldEnd: (RemoteKeyCode) -> Unit = {},
+  modifier: Modifier = Modifier,
+  compact: Boolean = false,
+  targetHeight: Dp = Dp.Unspecified,
+) {
+  val podHeight =
+    if (targetHeight.isSpecified) targetHeight.coerceIn(140.dp, 310.dp)
+    else if (compact) 212.dp else 248.dp
+  val rowGap = if (podHeight < 176.dp) 4.dp else 6.dp
+  val colGap = if (podHeight < 176.dp) 6.dp else 8.dp
+  val keyHeight = ((podHeight - rowGap * 3) / 4f).coerceAtLeast(32.dp)
+  val gridMaxWidth = (podHeight * 1.18f).coerceIn(220.dp, 336.dp)
+  val keyShape = RoundedCornerShape(if (keyHeight < 42.dp) 10.dp else 14.dp)
+  val digitFontSize =
+    when {
+      keyHeight >= 56.dp -> 21.sp
+      keyHeight >= 44.dp -> 18.sp
+      else -> 15.sp
+    }
+
+  val digitRows =
+    listOf(
+      listOf("1" to RemoteKeyCode.KEYCODE_1, "2" to RemoteKeyCode.KEYCODE_2, "3" to RemoteKeyCode.KEYCODE_3),
+      listOf("4" to RemoteKeyCode.KEYCODE_4, "5" to RemoteKeyCode.KEYCODE_5, "6" to RemoteKeyCode.KEYCODE_6),
+      listOf("7" to RemoteKeyCode.KEYCODE_7, "8" to RemoteKeyCode.KEYCODE_8, "9" to RemoteKeyCode.KEYCODE_9),
+    )
+
+  Column(
+    modifier =
+      modifier
+        .widthIn(max = gridMaxWidth)
+        .fillMaxWidth()
+        .height(podHeight)
+        .testTag("number_tv_pad"),
+    verticalArrangement = Arrangement.spacedBy(rowGap),
+  ) {
+    digitRows.forEach { rowDigits ->
+      Row(
+        modifier = Modifier.fillMaxWidth().weight(1f),
+        horizontalArrangement = Arrangement.spacedBy(colGap),
+      ) {
+        rowDigits.forEach { (digit, keyCode) ->
+          TactileKeyButton(
+            onClick = { onKey(keyCode, FeedbackCue.NAV_TICK) },
+            onHoldStart = { onKeyHoldStart(keyCode, FeedbackCue.NAV_TICK) },
+            onHoldEnd = { onKeyHoldEnd(keyCode) },
+            contentDescription = "Number $digit",
+            shape = keyShape,
+            modifier = Modifier.weight(1f).fillMaxSize().testTag("num_btn_$digit"),
+          ) {
+            Text(
+              text = digit,
+              fontSize = digitFontSize,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 1,
+              softWrap = false,
+            )
+          }
+        }
+      }
+    }
+
+    // Bottom row: TV/AV/HDMI | 0 | Menu
+    Row(
+      modifier = Modifier.fillMaxWidth().weight(1f),
+      horizontalArrangement = Arrangement.spacedBy(colGap),
+    ) {
+      TactileKeyButton(
+        onClick = { onKey(RemoteKeyCode.KEYCODE_TV_INPUT, FeedbackCue.NAV_TICK) },
+        onHoldStart = { onKeyHoldStart(RemoteKeyCode.KEYCODE_TV_INPUT, FeedbackCue.NAV_TICK) },
+        onHoldEnd = { onKeyHoldEnd(RemoteKeyCode.KEYCODE_TV_INPUT) },
+        contentDescription = "TV AV HDMI Input",
+        shape = keyShape,
+        containerColor = MaterialTheme.colorScheme.surface,
+        borderColor = MaterialTheme.colorScheme.outline,
+        modifier = Modifier.weight(1f).fillMaxSize().testTag("num_btn_tv_input"),
+      ) {
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.Center,
+          modifier = Modifier.padding(horizontal = 4.dp),
+        ) {
+          Text(
+            text = "TV / AV",
+            fontSize = if (keyHeight < 42.dp) 10.sp else 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            softWrap = false,
+          )
+          if (keyHeight >= 40.dp) {
+            Text(
+              text = "HDMI",
+              fontSize = 9.5.sp,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.primary,
+              maxLines = 1,
+              softWrap = false,
+            )
+          }
+        }
+      }
+
+      TactileKeyButton(
+        onClick = { onKey(RemoteKeyCode.KEYCODE_0, FeedbackCue.NAV_TICK) },
+        onHoldStart = { onKeyHoldStart(RemoteKeyCode.KEYCODE_0, FeedbackCue.NAV_TICK) },
+        onHoldEnd = { onKeyHoldEnd(RemoteKeyCode.KEYCODE_0) },
+        contentDescription = "Number 0",
+        shape = keyShape,
+        modifier = Modifier.weight(1f).fillMaxSize().testTag("num_btn_0"),
+      ) {
+        Text(
+          text = "0",
+          fontSize = digitFontSize,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          softWrap = false,
+        )
+      }
+
+      TactileKeyButton(
+        onClick = { onKey(RemoteKeyCode.KEYCODE_MENU, FeedbackCue.NAV_TICK) },
+        onHoldStart = { onKeyHoldStart(RemoteKeyCode.KEYCODE_MENU, FeedbackCue.NAV_TICK) },
+        onHoldEnd = { onKeyHoldEnd(RemoteKeyCode.KEYCODE_MENU) },
+        contentDescription = "Menu",
+        shape = keyShape,
+        containerColor = MaterialTheme.colorScheme.surface,
+        borderColor = MaterialTheme.colorScheme.outline,
+        modifier = Modifier.weight(1f).fillMaxSize().testTag("num_btn_menu"),
+      ) {
+        Text(
+          text = "Menu",
+          fontSize = if (keyHeight < 42.dp) 11.5.sp else 13.5.sp,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          softWrap = false,
         )
       }
     }

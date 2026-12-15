@@ -15,7 +15,6 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.net.InetSocketAddress
 import java.security.MessageDigest
 import java.security.interfaces.RSAPublicKey
 import javax.net.ssl.SSLSocket
@@ -158,11 +157,15 @@ class PairingClient(
             enforcePinnedFingerprint = false,
           )
         plainSocket =
-          WifiNetworkBinder.createPlainSocket(appContext, host).apply {
-            keepAlive = true
-            tcpNoDelay = true
-            soTimeout = CONNECT_TIMEOUT_MS
-            connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+          WifiNetworkBinder.connectPlainSocketWithFallback(
+            context = appContext,
+            host = host,
+            port = port,
+            timeoutMs = CONNECT_TIMEOUT_MS,
+          ) { s ->
+            s.keepAlive = true
+            s.tcpNoDelay = true
+            s.soTimeout = CONNECT_TIMEOUT_MS
           }
         socket =
           (tls.sslContext.socketFactory.createSocket(plainSocket, host, port, true) as SSLSocket).apply {

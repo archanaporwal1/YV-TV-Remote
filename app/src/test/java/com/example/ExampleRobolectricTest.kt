@@ -4660,4 +4660,151 @@ class ExampleRobolectricTest {
     }
     assertTrue("Mismatched SHA-256 server fingerprint must throw CertificateException", mismatchRejected)
   }
+
+  @Test
+  fun `active session silent for 10s delivers voice netflix launch and ordered keys without reconnecting`() {
+    val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val certManager = CertificateManager(app)
+    val serverKeyStore = certManager.ensureClientIdentity()
+    val kmf =
+      javax.net.ssl.KeyManagerFactory.getInstance(
+        javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()
+      ).apply {
+        init(serverKeyStore, "yvtv_remote_keystore_pass".toCharArray())
+      }
+    val trustAll =
+      object : javax.net.ssl.X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+        override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+        override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+      }
+    val serverSslContext =
+      javax.net.ssl.SSLContext.getInstance("TLS").apply {
+        init(kmf.keyManagers, arrayOf<javax.net.ssl.TrustManager>(trustAll), null)
+      }
+    val serverSocket =
+      (serverSslContext.serverSocketFactory.createServerSocket(0) as javax.net.ssl.SSLServerSocket)
+        .apply { needClientAuth = false }
+
+    val acceptCount = java.util.concurrent.atomic.AtomicInteger(0)
+    val receivedAppLinks = java.util.Collections.synchronizedList(mutableListOf<String>())
+    val receivedKeys = java.util.Collections.synchronizedList(mutableListOf<com.example.proto.remote.RemoteKeyCode>())
+    val allDeliveredLatch = java.util.concurrent.CountDownLatch(4)
+
+    val serverThread =
+      Thread {
+        try {
+          val client = serverSocket.accept() as javax.net.ssl.SSLSocket
+          acceptCount.incrementAndGet()
+          client.startHandshake()
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+            client.outputStream,
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteConfigure(com.example.proto.remote.RemoteConfigure.newBuilder().setCode1(622).build())
+              .build(),
+          )
+          com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+            client.outputStream,
+            com.example.proto.remote.RemoteMessage.newBuilder()
+              .setRemoteStart(com.example.proto.remote.RemoteStart.newBuilder().setStarted(true).build())
+              .build(),
+          )
+          val input = client.inputStream
+          while (!client.isClosed) {
+            val frame = com.example.remote.protocol.DelimitedStreamHelper.readDelimitedBytes(input) ?: break
+            val msg = com.example.proto.remote.RemoteMessage.parseFrom(frame)
+            if (msg.hasRemotePingRequest()) {
+              com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+                client.outputStream,
+                com.example.proto.remote.RemoteMessage.newBuilder()
+                  .setRemotePingResponse(
+                    com.example.proto.remote.RemotePingResponse.newBuilder()
+                      .setVal1(msg.remotePingRequest.val1)
+                      .build()
+                  )
+                  .build(),
+              )
+            } else if (msg.hasRemoteAppLinkLaunchRequest()) {
+              receivedAppLinks.add(msg.remoteAppLinkLaunchRequest.appLink)
+              com.example.remote.protocol.DelimitedStreamHelper.writeMessage(
+                client.outputStream,
+                com.example.proto.remote.RemoteMessage.newBuilder()
+                  .setRemoteError(
+                    com.example.proto.remote.RemoteError.newBuilder()
+                      .setValue(false)
+                      .setMessage(msg)
+                      .build()
+                  )
+                  .build(),
+              )
+              allDeliveredLatch.countDown()
+            } else if (msg.hasRemoteKeyInject()) {
+              receivedKeys.add(msg.remoteKeyInject.keyCode)
+              allDeliveredLatch.countDown()
+            }
+          }
+          client.close()
+        } catch (_: Throwable) {
+        } finally {
+          try { serverSocket.close() } catch (_: Exception) {}
+        }
+      }.apply { start() }
+
+    fun pumpMainLooperUntil(timeoutMs: Long = 5_000L, condition: () -> Boolean): Boolean {
+      val mainLooperShadow = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+      val deadline = System.currentTimeMillis() + timeoutMs
+      while (System.currentTimeMillis() < deadline) {
+        mainLooperShadow.idle()
+        if (condition()) return true
+        Thread.sleep(25L)
+        mainLooperShadow.idleFor(java.time.Duration.ofMillis(25))
+      }
+      mainLooperShadow.idle()
+      return condition()
+    }
+
+    val viewModel = com.example.remote.ui.RemoteViewModel(app)
+    viewModel.connectManualIp("127.0.0.1", serverSocket.localPort, "Living Room TV")
+    assertTrue(
+      pumpMainLooperUntil {
+        viewModel.uiState.value.connectionStatus is com.example.remote.ui.ConnectionStatus.Connected
+      }
+    )
+
+    // Simulate 10s silence (normal idle between TV heartbeats, well within 18s tolerance)
+    viewModel.simulateSocketSilenceForTest(10_000L)
+
+    // Voice launch for Netflix + ordered burst of navigation keys must all succeed on the original socket
+    viewModel.onVoiceFinalResult("open Netflix")
+    viewModel.sendKey(com.example.proto.remote.RemoteKeyCode.KEYCODE_DPAD_UP)
+    viewModel.sendKey(com.example.proto.remote.RemoteKeyCode.KEYCODE_DPAD_RIGHT)
+    viewModel.sendKey(com.example.proto.remote.RemoteKeyCode.KEYCODE_DPAD_CENTER)
+
+    assertTrue(
+      "Expected voice Netflix launch and 3 ordered keys on single socket",
+      pumpMainLooperUntil {
+        allDeliveredLatch.count == 0L &&
+          receivedAppLinks.isNotEmpty() &&
+          receivedKeys.size >= 3
+      },
+    )
+    assertEquals(1, acceptCount.get())
+    assertNull(viewModel.uiState.value.voiceState.errorMessage)
+    assertTrue(
+      "Expected Netflix custom scheme or leanback intent first, got $receivedAppLinks",
+      receivedAppLinks.first().startsWith("nflx://") || receivedAppLinks.first().contains("com.netflix.ninja"),
+    )
+    assertEquals(
+      listOf(
+        com.example.proto.remote.RemoteKeyCode.KEYCODE_DPAD_UP,
+        com.example.proto.remote.RemoteKeyCode.KEYCODE_DPAD_RIGHT,
+        com.example.proto.remote.RemoteKeyCode.KEYCODE_DPAD_CENTER,
+      ),
+      receivedKeys.toList(),
+    )
+
+    viewModel.disconnect()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    serverThread.join(1_500L)
+  }
 }

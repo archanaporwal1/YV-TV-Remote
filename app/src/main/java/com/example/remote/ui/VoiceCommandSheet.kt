@@ -64,6 +64,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 private data class QuickVoicePrompt(
@@ -387,7 +388,13 @@ fun VoiceCommandSheet(
           OutlinedTextField(
             value = fallbackCommandText,
             onValueChange = { fallbackCommandText = it },
-            placeholder = { Text("Or type a command (e.g. Open YouTube)") },
+            placeholder = {
+              Text(
+                text = "Type command (e.g. Open Netflix)",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions =
@@ -415,8 +422,8 @@ fun VoiceCommandSheet(
                 fallbackCommandText = ""
               }
             },
-            contentPadding = PaddingValues(horizontal = 14.dp),
-            modifier = Modifier.height(52.dp).testTag("voice_manual_send_button"),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            modifier = Modifier.height(54.dp).testTag("voice_manual_send_button"),
           ) {
             Icon(
               imageVector = Icons.AutoMirrored.Rounded.Send,

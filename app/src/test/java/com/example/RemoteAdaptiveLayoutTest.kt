@@ -7,6 +7,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.remote.ui.ConnectionStatus
@@ -139,11 +143,243 @@ class RemoteAdaptiveLayoutTest {
       )
     }
 
+    val dpadUpBounds = composeTestRule.onNodeWithTag("dpad_up").getUnclippedBoundsInRoot()
+    val dpadDownBounds = composeTestRule.onNodeWithTag("dpad_down").getUnclippedBoundsInRoot()
+    val dpadLeftBounds = composeTestRule.onNodeWithTag("dpad_left").getUnclippedBoundsInRoot()
+    val dpadRightBounds = composeTestRule.onNodeWithTag("dpad_right").getUnclippedBoundsInRoot()
     val dpadBounds = composeTestRule.onNodeWithTag("dpad_center").getUnclippedBoundsInRoot()
     val backBounds = composeTestRule.onNodeWithTag("btn_back").getUnclippedBoundsInRoot()
+
+    // Verify all 5 D-Pad zones are strictly non-overlapping across every screen dimension
     assertTrue(
-      "[$label] D-Pad center (${dpadBounds.bottom}) overlapped Back button (${backBounds.top})",
-      dpadBounds.bottom <= backBounds.top + 1.dp,
+      "[$label] D-Pad Up (${dpadUpBounds.bottom}) overlapped OK center (${dpadBounds.top})",
+      dpadUpBounds.bottom <= dpadBounds.top + 1.dp,
     )
+    assertTrue(
+      "[$label] D-Pad Down (${dpadDownBounds.top}) overlapped OK center (${dpadBounds.bottom})",
+      dpadBounds.bottom <= dpadDownBounds.top + 1.dp,
+    )
+    assertTrue(
+      "[$label] D-Pad Left (${dpadLeftBounds.right}) overlapped OK center (${dpadBounds.left})",
+      dpadLeftBounds.right <= dpadBounds.left + 1.dp,
+    )
+    assertTrue(
+      "[$label] D-Pad Right (${dpadRightBounds.left}) overlapped OK center (${dpadBounds.right})",
+      dpadBounds.right <= dpadRightBounds.left + 1.dp,
+    )
+    assertTrue(
+      "[$label] D-Pad Left (${dpadLeftBounds.right}) overlapped Up (${dpadUpBounds.left})",
+      dpadLeftBounds.right <= dpadUpBounds.left + 1.dp,
+    )
+    assertTrue(
+      "[$label] D-Pad Right (${dpadRightBounds.left}) overlapped Up (${dpadUpBounds.right})",
+      dpadUpBounds.right <= dpadRightBounds.left + 1.dp,
+    )
+    assertTrue(
+      "[$label] D-Pad down (${dpadDownBounds.bottom}) overlapped Back button (${backBounds.top})",
+      dpadDownBounds.bottom <= backBounds.top + 1.dp,
+    )
+    if (widthDp >= 360.dp && heightDp >= 640.dp) {
+      listOf(dpadUpBounds, dpadDownBounds, dpadLeftBounds, dpadRightBounds, dpadBounds).forEach { zone ->
+        assertTrue(
+          "[$label] D-Pad zone width ${zone.right - zone.left} below 48.dp touch target",
+          (zone.right - zone.left) >= 47.dp,
+        )
+        assertTrue(
+          "[$label] D-Pad zone height ${zone.bottom - zone.top} below 48.dp touch target",
+          (zone.bottom - zone.top) >= 47.dp,
+        )
+      }
+    }
+  }
+
+  @Test
+  @Config(sdk = [36], qualifiers = "w360dp-h640dp-port")
+  fun compactPhoneConnectionHubDeduplicatesSavedTvAndAlignsHeaderCleanly() {
+    val savedTv =
+      com.example.remote.data.SavedTvConnection(
+        id = "saved_porwal",
+        profileId = "prof_living",
+        customName = "Porwal's",
+        deviceName = "Porwal's",
+        ipAddress = "192.168.1.5",
+        port = 6466,
+      )
+    val discoveredSameTv =
+      com.example.remote.discovery.DiscoveredTv(
+        serviceName = "Porwal's",
+        displayName = "Porwal's",
+        ipAddress = "192.168.1.5",
+        port = 6466,
+      )
+    composeTestRule.setContent {
+      YvTvRemoteTheme {
+        Box(modifier = Modifier.fillMaxSize()) {
+          com.example.remote.ui.ConnectionHubView(
+            uiState =
+              RemoteUiState(
+                showConnectionHub = true,
+                profiles = listOf(com.example.remote.data.UserProfile(id = "prof_living", name = "Living Room")),
+                activeProfileId = "prof_living",
+                savedConnections = listOf(savedTv),
+                discoveredTvs = listOf(discoveredSameTv),
+                connectionStatus =
+                  ConnectionStatus.Connected(
+                    displayName = "Porwal's",
+                    deviceName = "Porwal's",
+                    ipAddress = "192.168.1.5",
+                    port = 6466,
+                  ),
+                connectionLatencyMs = 8,
+              ),
+            hasWifiScanPermission = true,
+            onRequestScanPermission = {},
+            onStartScan = {},
+            onStopScan = {},
+            onOpenManualIp = {},
+            onOpenSettings = {},
+            onOpenRemote = {},
+            onSelectProfile = {},
+            onCreateProfileClick = {},
+            onConnectSavedTv = {},
+            onEditSavedTv = {},
+            onDeleteSavedTv = {},
+            onConnectDiscoveredTv = {},
+            onSaveDiscoveredTv = {},
+          )
+        }
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // Duplicate discovered card is suppressed and replaced with compact strip
+    composeTestRule.onNodeWithTag("saved_tv_card_saved_porwal").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("discovered_already_saved_strip").assertIsDisplayed()
+    assertTrue(
+      composeTestRule.onAllNodes(androidx.compose.ui.test.hasTestTag("discovered_tv_card_192.168.1.5"))
+        .fetchSemanticsNodes()
+        .isEmpty()
+    )
+
+    // Header buttons fit cleanly without overlapping each other or right screen edge
+    val themeBtn = composeTestRule.onNodeWithTag("hub_theme_toggle_button").getUnclippedBoundsInRoot()
+    val remoteBtn = composeTestRule.onNodeWithTag("open_remote_surface_button").getUnclippedBoundsInRoot()
+    val settingsBtn = composeTestRule.onNodeWithTag("hub_settings_button").getUnclippedBoundsInRoot()
+    assertTrue("Theme button overlapped remote button", themeBtn.right <= remoteBtn.left + 1.dp)
+    assertTrue("Remote button overlapped settings button", remoteBtn.right <= settingsBtn.left + 1.dp)
+    assertTrue("Settings button clipped past 360.dp", settingsBtn.right <= 361.dp)
+  }
+
+  @Test
+  @Config(sdk = [36], qualifiers = "w360dp-h640dp-port")
+  fun compactPhoneVoiceSheetAlignsManualInputAndSendButtonWithoutOverlap() {
+    composeTestRule.setContent {
+      YvTvRemoteTheme {
+        Box(modifier = Modifier.fillMaxSize()) {
+          com.example.remote.ui.VoiceCommandSheet(
+            voiceState =
+              com.example.remote.ui.VoiceInputUiState(
+                lastTranscript = "open Netflix",
+                executedActionLabel = "Launching Netflix",
+              ),
+            hasMicPermission = true,
+            isSpeechRecognizerAvailable = true,
+            onDismiss = {},
+            onStartListening = {},
+            onStopListening = {},
+            onRequestMicPermission = {},
+            onRunVoiceCommandText = {},
+          )
+        }
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    val inputBounds = composeTestRule.onNodeWithTag("voice_manual_command_input").getUnclippedBoundsInRoot()
+    val sendBounds = composeTestRule.onNodeWithTag("voice_manual_send_button").getUnclippedBoundsInRoot()
+    assertTrue(
+      "Voice manual input (${inputBounds.right}) overlapped Send button (${sendBounds.left})",
+      inputBounds.right <= sendBounds.left + 1.dp,
+    )
+    assertTrue("Voice send button clipped past 360.dp (${sendBounds.right})", sendBounds.right <= 361.dp)
+  }
+
+  @Test
+  @Config(sdk = [36], qualifiers = "w360dp-h640dp-port")
+  fun slidingDpadRevealsNumberPadWithTvAvHdmiAndMenuAndEmitsKeycodesCleanly() {
+    val sentKeys = mutableListOf<com.example.proto.remote.RemoteKeyCode>()
+    composeTestRule.setContent {
+      YvTvRemoteTheme {
+        Box(modifier = Modifier.fillMaxSize()) {
+          RemoteControlScreen(
+            uiState =
+              RemoteUiState(
+                showConnectionHub = false,
+                connectionStatus =
+                  ConnectionStatus.Connected(
+                    displayName = "Living Room TV",
+                    deviceName = "Living Room TV",
+                    ipAddress = "192.168.1.5",
+                    port = 6466,
+                  ),
+                inputMode = RemoteInputMode.DPAD,
+              ),
+            onOpenConnectionHub = {},
+            onOpenCustomizeUi = {},
+            onOpenSettings = {},
+            onSwitchInputMode = {},
+            onSendKey = { key, _ -> sentKeys.add(key) },
+            onLaunchShortcut = {},
+          )
+        }
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    // Starts on D-Pad with page indicator dots visible beneath
+    composeTestRule.onNodeWithTag("dpad_center").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("pad_pager_dots").assertIsDisplayed()
+
+    // Slide horizontally to switch from D-Pad to Number + TV/AV/HDMI + Menu pad
+    composeTestRule.onNodeWithTag("pad_horizontal_pager").performTouchInput { swipeLeft() }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("number_tv_pad").assertIsDisplayed()
+    listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "tv_input", "menu").forEach { keyTag ->
+      composeTestRule.onNodeWithTag("num_btn_$keyTag").assertIsDisplayed()
+    }
+
+    // Verify zero overlap between adjacent buttons in bottom row (TV/AV/HDMI | 0 | Menu)
+    val tvBounds = composeTestRule.onNodeWithTag("num_btn_tv_input").getUnclippedBoundsInRoot()
+    val zeroBounds = composeTestRule.onNodeWithTag("num_btn_0").getUnclippedBoundsInRoot()
+    val menuBounds = composeTestRule.onNodeWithTag("num_btn_menu").getUnclippedBoundsInRoot()
+    val keySevenBounds = composeTestRule.onNodeWithTag("num_btn_7").getUnclippedBoundsInRoot()
+    assertTrue("TV/AV/HDMI overlapped 0", tvBounds.right <= zeroBounds.left + 1.dp)
+    assertTrue("0 overlapped Menu", zeroBounds.right <= menuBounds.left + 1.dp)
+    assertTrue("Row 3 (7) overlapped Row 4 (TV/AV/HDMI)", keySevenBounds.bottom <= tvBounds.top + 1.dp)
+
+    // Verify taps send exact Android TV keycodes
+    composeTestRule.onNodeWithTag("num_btn_1").performClick()
+    composeTestRule.onNodeWithTag("num_btn_5").performClick()
+    composeTestRule.onNodeWithTag("num_btn_0").performClick()
+    composeTestRule.onNodeWithTag("num_btn_tv_input").performClick()
+    composeTestRule.onNodeWithTag("num_btn_menu").performClick()
+    composeTestRule.waitForIdle()
+
+    org.junit.Assert.assertEquals(
+      listOf(
+        com.example.proto.remote.RemoteKeyCode.KEYCODE_1,
+        com.example.proto.remote.RemoteKeyCode.KEYCODE_5,
+        com.example.proto.remote.RemoteKeyCode.KEYCODE_0,
+        com.example.proto.remote.RemoteKeyCode.KEYCODE_TV_INPUT,
+        com.example.proto.remote.RemoteKeyCode.KEYCODE_MENU,
+      ),
+      sentKeys,
+    )
+
+    // Slide back right returns to D-Pad
+    composeTestRule.onNodeWithTag("pad_horizontal_pager").performTouchInput { swipeRight() }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("dpad_center").assertIsDisplayed()
   }
 }

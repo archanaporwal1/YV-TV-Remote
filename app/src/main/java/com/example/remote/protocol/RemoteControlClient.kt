@@ -41,7 +41,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.io.OutputStream
-import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -223,7 +222,13 @@ class RemoteControlClient(
   private var lastSessionHost: String? = null
 
   suspend fun connect(host: String, port: Int = DEFAULT_REMOTE_PORT) {
+    val hadOpenSocket = socket?.let { !it.isClosed } == true
     teardownSessionOnly()
+    if (hadOpenSocket) {
+      withContext(Dispatchers.IO) {
+        delay(85L)
+      }
+    }
     sessionGenerationCounter.incrementAndGet()
     emitSessionEvent(SessionEvent.Connecting)
     _activeTvAppLabel.value = ""
@@ -241,13 +246,17 @@ class RemoteControlClient(
         try {
           val tls = certificateManager.createTlsSessionContext(tvHost = host)
           plainSocket =
-            WifiNetworkBinder.createPlainSocket(appContext, host).apply {
-              keepAlive = true
-              tcpNoDelay = true
-              runCatching { setPerformancePreferences(0, 2, 1) }
-              runCatching { trafficClass = 0x10 }
-              soTimeout = CONNECT_TIMEOUT_MS
-              connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+            WifiNetworkBinder.connectPlainSocketWithFallback(
+              context = appContext,
+              host = host,
+              port = port,
+              timeoutMs = CONNECT_TIMEOUT_MS,
+            ) { s ->
+              s.keepAlive = true
+              s.tcpNoDelay = true
+              runCatching { s.setPerformancePreferences(0, 2, 1) }
+              runCatching { s.trafficClass = 0x10 }
+              s.soTimeout = CONNECT_TIMEOUT_MS
             }
           sslSocket =
             (tls.sslContext.socketFactory.createSocket(plainSocket, host, port, true) as SSLSocket).apply {
@@ -439,9 +448,6 @@ class RemoteControlClient(
                 ) {
                   throw IOException("TV heartbeat timed out after ${silentMs}ms of silence.")
                 }
-                if (silentMs >= keepaliveIntervalMs && !sendKeepalivePing(sslSocket)) {
-                  break
-                }
               } else {
                 if (
                   serverAnswersClientPings &&
@@ -449,9 +455,6 @@ class RemoteControlClient(
                   silentMs >= staleConnectionTimeoutMs
                 ) {
                   throw IOException("TV connection timed out after ${silentMs}ms without heartbeat.")
-                }
-                if (silentMs >= keepaliveIntervalMs && !sendKeepalivePing(sslSocket)) {
-                  break
                 }
               }
             }

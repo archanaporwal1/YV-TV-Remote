@@ -16,10 +16,33 @@ object DelimitedStreamHelper {
   }
 
   fun writeDelimitedBytes(outputStream: OutputStream, payload: ByteArray) {
-    writeRawVarint32(outputStream, payload.size)
-    outputStream.write(payload)
+    val size = payload.size
+    val varintLen = computeRawVarint32Size(size)
+    val frame = ByteArray(varintLen + size)
+    var value = size
+    var idx = 0
+    while (true) {
+      if ((value and 0x7F.inv()) == 0) {
+        frame[idx++] = value.toByte()
+        break
+      } else {
+        frame[idx++] = ((value and 0x7F) or 0x80).toByte()
+        value = value ushr 7
+      }
+    }
+    payload.copyInto(frame, destinationOffset = idx)
+    outputStream.write(frame)
     outputStream.flush()
   }
+
+  private fun computeRawVarint32Size(value: Int): Int =
+    when {
+      (value and (0.inv() shl 7)) == 0 -> 1
+      (value and (0.inv() shl 14)) == 0 -> 2
+      (value and (0.inv() shl 21)) == 0 -> 3
+      (value and (0.inv() shl 28)) == 0 -> 4
+      else -> 5
+    }
 
   fun readDelimitedBytes(inputStream: InputStream): ByteArray? {
     val firstByte = inputStream.read()
@@ -42,19 +65,6 @@ object DelimitedStreamHelper {
       totalRead += read
     }
     return buffer
-  }
-
-  private fun writeRawVarint32(outputStream: OutputStream, initialValue: Int) {
-    var value = initialValue
-    while (true) {
-      if ((value and 0x7F.inv()) == 0) {
-        outputStream.write(value)
-        return
-      } else {
-        outputStream.write((value and 0x7F) or 0x80)
-        value = value ushr 7
-      }
-    }
   }
 
   private fun readRawVarint32(firstByte: Int, inputStream: InputStream): Int {

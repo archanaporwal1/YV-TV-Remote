@@ -72,7 +72,7 @@ object TvAppShortcuts {
             "com.netflix.ninja",
             "com.netflix.mediaclient",
           ),
-        nativeSchemes = listOf("nflx://", "netflix://"),
+        nativeSchemes = listOf("nflx://www.netflix.com/browse", "nflx://", "netflix://"),
       ),
       TvAppShortcut(
         id = "prime_video",
@@ -716,10 +716,13 @@ object TvAppShortcuts {
             add("market://launch?id=$primaryPkg")
           }
         } else {
+          addAll(customSchemes)
           resolvedPackages.firstOrNull()?.let { primaryPkg ->
+            add(
+              "intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LEANBACK_LAUNCHER;package=$primaryPkg;end"
+            )
             add("market://launch?id=$primaryPkg")
           }
-          addAll(customSchemes)
           addAll(verifiedAppLinks)
         }
 
@@ -731,12 +734,12 @@ object TvAppShortcuts {
           }
         }
         resolvedPackages.forEach { pkg ->
-          add("market://launch?id=$pkg")
-        }
-        resolvedPackages.forEach { pkg ->
           add(
             "intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LEANBACK_LAUNCHER;package=$pkg;end"
           )
+        }
+        resolvedPackages.forEach { pkg ->
+          add("market://launch?id=$pkg")
         }
         resolvedPackages.forEach { pkg ->
           add(

@@ -47,6 +47,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -207,6 +208,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   private var dismissedAutoSyncIds: Set<String> = emptySet()
   private var pairedCredentialHosts: Set<String> = emptySet()
   private val reconnectMutex = Mutex()
+  private val orderedKeyDispatchChannel = Channel<suspend () -> Unit>(Channel.UNLIMITED)
   @Volatile private var pendingSharedContent: String? = null
   private val safeCoroutineHandler =
     CoroutineExceptionHandler { _, throwable ->
@@ -222,6 +224,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   init {
     WifiNetworkBinder.ensureInitialized(application)
     runCatching { loadStoredState() }
+    startOrderedKeyDispatcher()
     observeSslCredentials()
     observeDiscovery()
     observeRemoteSession()
@@ -235,6 +238,17 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     probeSavedTvsReachability()
     attemptAutoReconnectIfEnabled()
     startWifiPresenceMonitor()
+  }
+
+  private fun startOrderedKeyDispatcher() {
+    viewModelScope.launch(safeCoroutineHandler) {
+      for (task in orderedKeyDispatchChannel) {
+        runCatching { task() }.onFailure { err ->
+          if (err is CancellationException) throw err
+          if (err is VirtualMachineError) throw err
+        }
+      }
+    }
   }
 
   private fun observeConnectionLatency() {
@@ -973,12 +987,12 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       triggerDiscoveryBurstIfNeeded()
       val target = resolveFresherTarget(lastActiveTarget ?: pendingTarget ?: resolveLastSavedTarget(state))
         ?: return@launch
-      if (!remoteClient.isConnectionHealthy() || remoteClient.isStale(WAKE_STALE_SILENCE_MS) || resetPauseAndCounters) {
+      if (!remoteClient.isConnectionHealthy() || resetPauseAndCounters) {
         scheduleSilentReconnect(
           target = target,
           delayMs = 120L,
           forceRestart = resetPauseAndCounters,
-          forceReconnectEvenIfOpen = true,
+          forceReconnectEvenIfOpen = resetPauseAndCounters,
         )
       }
     }
@@ -1377,6 +1391,16 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         it.ipAddress == tv.ipAddress && it.profileId == profileId
       }
     val chosenName = customName?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.customName ?: tv.displayName
+    val currentConnected = _uiState.value.connectionStatus as? ConnectionStatus.Connected
+    if (
+      currentConnected != null &&
+      currentConnected.ipAddress == tv.ipAddress &&
+      currentConnected.port == tv.port &&
+      remoteClient.isConnectionHealthy()
+    ) {
+      openRemoteScreen()
+      return
+    }
     val target =
       PendingConnectionTarget(
         ipAddress = tv.ipAddress,
@@ -1419,6 +1443,16 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         profileId = savedTv.profileId,
       )
     val target = resolveFresherTarget(baseTarget) ?: baseTarget
+    val currentConnected = _uiState.value.connectionStatus as? ConnectionStatus.Connected
+    if (
+      currentConnected != null &&
+      currentConnected.ipAddress == target.ipAddress &&
+      currentConnected.port == target.controlPort &&
+      remoteClient.isConnectionHealthy()
+    ) {
+      openRemoteScreen()
+      return
+    }
     connectWithAutoPair(target)
   }
 
@@ -2458,7 +2492,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     direction: RemoteDirection = RemoteDirection.SHORT,
   ) {
     feedbackManager.trigger(cue, _uiState.value.settings)
-    viewModelScope.launch(safeCoroutineHandler) {
+    orderedKeyDispatchChannel.trySend {
       val sent = sendWithAutoRecovery { remoteClient.sendKey(keyCode, direction) }
       if (!sent && _uiState.value.connectionStatus !is ConnectionStatus.Connected && !isReconnectingSilently()) {
         _uiState.update {
@@ -2478,7 +2512,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   ) {
     if (keys.isEmpty()) return
     feedbackManager.trigger(cue, _uiState.value.settings)
-    viewModelScope.launch(safeCoroutineHandler) {
+    orderedKeyDispatchChannel.trySend {
       var anyFailed = false
       keys.forEachIndexed { index, key ->
         val sent = sendWithAutoRecovery { remoteClient.sendKey(key, RemoteDirection.SHORT) }
@@ -2487,7 +2521,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
           return@forEachIndexed
         }
         if (index < keys.lastIndex) {
-          delay(60L)
+          delay(50L)
         }
       }
       if (anyFailed && _uiState.value.connectionStatus !is ConnectionStatus.Connected && !isReconnectingSilently()) {
@@ -2505,7 +2539,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   fun onKeyHoldStart(keyCode: RemoteKeyCode, cue: FeedbackCue = FeedbackCue.NAV_TICK) {
     feedbackManager.trigger(cue, _uiState.value.settings)
     activeHeldKey = keyCode
-    viewModelScope.launch(safeCoroutineHandler) {
+    orderedKeyDispatchChannel.trySend {
       val sent = sendWithAutoRecovery { remoteClient.sendKey(keyCode, RemoteDirection.START_LONG) }
       if (!sent) {
         if (activeHeldKey == keyCode) activeHeldKey = null
@@ -2526,7 +2560,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     if (activeHeldKey == keyCode) {
       activeHeldKey = null
     }
-    viewModelScope.launch(safeCoroutineHandler) {
+    orderedKeyDispatchChannel.trySend {
       if (remoteClient.isConnectionHealthy()) {
         remoteClient.sendKey(keyCode, RemoteDirection.END_LONG)
       }
@@ -2536,7 +2570,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   private fun releaseHeldKeyIfNeeded() {
     val held = activeHeldKey ?: return
     activeHeldKey = null
-    viewModelScope.launch(safeCoroutineHandler) {
+    orderedKeyDispatchChannel.trySend {
       if (remoteClient.isConnectionHealthy()) {
         remoteClient.sendKey(held, RemoteDirection.END_LONG)
       }
@@ -3295,11 +3329,11 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     private const val MAX_AUTO_RECONNECT_ATTEMPTS = 6
     private val AUTO_RECONNECT_BACKOFF_MS = longArrayOf(500L, 1_000L, 2_000L, 4_000L, 8_000L, 10_000L)
     private const val RECONNECT_BEFORE_RETRY_TIMEOUT_MS = 8_500L
-    private const val PRE_SEND_PING_TIMEOUT_MS = 320L
+    private const val PRE_SEND_PING_TIMEOUT_MS = 650L
     private const val LAN_REACHABILITY_PROBE_TIMEOUT_MS = 450
     private const val WIFI_PRESENCE_POLL_INTERVAL_MS = 8_000L
     private const val WAKE_DISCOVERY_BURST_MS = 18_000L
     internal const val BACKGROUND_PROACTIVE_RECONNECT_MS = 2_000L
-    internal const val WAKE_STALE_SILENCE_MS = 6_000L
+    internal const val WAKE_STALE_SILENCE_MS = 18_000L
   }
 }

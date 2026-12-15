@@ -107,10 +107,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.remote.data.SavedTvConnection
 import com.example.remote.data.UserProfile
 import com.example.remote.discovery.DiscoveredTv
+import com.example.remote.protocol.RemoteControlClient
 import com.example.ui.theme.JetBrainsMonoFamily
 import kotlin.math.roundToInt
 
@@ -153,7 +155,13 @@ fun ConnectionHubView(
     modifier = modifier.fillMaxSize(),
     contentAlignment = Alignment.TopCenter,
   ) {
-    val horizPad = if (maxWidth < 345.dp) 12.dp else if (maxWidth >= 680.dp) 24.dp else 20.dp
+    val horizPad =
+      when {
+        maxWidth < 345.dp -> 10.dp
+        maxWidth < 405.dp -> 12.dp
+        maxWidth >= 680.dp -> 24.dp
+        else -> 20.dp
+      }
     LazyColumn(
       modifier = Modifier.widthIn(max = 720.dp).fillMaxSize().testTag("hub_list"),
       contentPadding = PaddingValues(horizontal = horizPad, vertical = 16.dp),
@@ -161,7 +169,8 @@ fun ConnectionHubView(
     ) {
       // Header Bar
       item {
-        val compactHeader = maxWidth < 380.dp
+        val compactHeader = maxWidth < 410.dp
+        val ultraCompactHeader = maxWidth < 370.dp
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(if (compactHeader) 6.dp else 10.dp),
@@ -170,41 +179,49 @@ fun ConnectionHubView(
           Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (compactHeader) 10.dp else 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compactHeader) 8.dp else 12.dp),
           ) {
             Surface(
               color = MaterialTheme.colorScheme.surface,
-              shape = RoundedCornerShape(14.dp),
+              shape = RoundedCornerShape(12.dp),
               border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-              modifier = Modifier.size(if (compactHeader) 42.dp else 46.dp),
+              modifier = Modifier.size(if (ultraCompactHeader) 36.dp else if (compactHeader) 40.dp else 46.dp),
             ) {
               Image(
                 painter = painterResource(id = R.drawable.yv_remote_logo),
                 contentDescription = "Smart TV Remote Logo",
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(13.dp)),
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(11.dp)),
               )
             }
             Column(modifier = Modifier.weight(1f)) {
               Text(
                 text = "Smart TV Remote",
                 style =
-                  if (compactHeader) MaterialTheme.typography.titleLarge
-                  else MaterialTheme.typography.headlineMedium,
+                  if (compactHeader) {
+                    MaterialTheme.typography.titleMedium.copy(
+                      fontSize = if (ultraCompactHeader) 15.sp else 16.sp,
+                      fontWeight = FontWeight.Bold,
+                    )
+                  } else {
+                    MaterialTheme.typography.headlineMedium
+                  },
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
               Text(
-                text = "by YourView • $BRAND_WEBSITE_HOST",
-                style = MaterialTheme.typography.bodySmall,
+                text = if (compactHeader) "YourView • $BRAND_WEBSITE_HOST" else "by YourView • $BRAND_WEBSITE_HOST",
+                style =
+                  if (compactHeader) MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp)
+                  else MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
             }
           }
-          Row(horizontalArrangement = Arrangement.spacedBy(if (compactHeader) 4.dp else 8.dp)) {
+          Row(horizontalArrangement = Arrangement.spacedBy(if (ultraCompactHeader) 2.dp else if (compactHeader) 4.dp else 8.dp)) {
             Surface(
               color = MaterialTheme.colorScheme.surface,
               shape = CircleShape,
@@ -593,49 +610,89 @@ fun ConnectionHubView(
         }
       }
 
-      if (uiState.discoveredTvs.isEmpty()) {
-        item {
-          Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(18.dp),
-            border =
-              BorderStroke(
-                width = 1.dp,
-                color =
-                  if (uiState.isScanning) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-                  else MaterialTheme.colorScheme.outlineVariant,
-              ),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Column(
-              modifier = Modifier.padding(horizontal = 20.dp, vertical = 22.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.spacedBy(12.dp),
+      val unsavedDiscoveredTvs =
+        uiState.discoveredTvs.filterNot { tv ->
+          uiState.savedConnections.any { saved ->
+            saved.ipAddress == tv.ipAddress || saved.deviceName.equals(tv.displayName, ignoreCase = true)
+          }
+        }
+      if (unsavedDiscoveredTvs.isEmpty()) {
+        if (uiState.discoveredTvs.isNotEmpty()) {
+          item {
+            Surface(
+              color = MaterialTheme.colorScheme.surface,
+              shape = RoundedCornerShape(14.dp),
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+              modifier = Modifier.fillMaxWidth().testTag("discovered_already_saved_strip"),
             ) {
-              RadarScannerScope(
-                isScanning = uiState.isScanning,
-                modifier = Modifier.size(104.dp).testTag("discovery_radar_animation"),
-              )
-              Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+              Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
               ) {
-                Text(
-                  text =
-                    if (uiState.isScanning) "Scanning local Wi-Fi..."
-                    else "Wi-Fi Discovery Idle",
-                  style = MaterialTheme.typography.titleSmall,
-                  color = MaterialTheme.colorScheme.onSurface,
-                  textAlign = TextAlign.Center,
+                Icon(
+                  imageVector = Icons.Rounded.Tv,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(20.dp),
                 )
                 Text(
                   text =
-                    if (uiState.isScanning) "Listening for _androidtvremote2._tcp devices"
-                    else "Tap Scan Wi-Fi to discover Android TVs on your network",
-                  style = MaterialTheme.typography.bodyMedium,
+                    if (uiState.discoveredTvs.size == 1) {
+                      "${uiState.discoveredTvs.first().displayName} is active in your Saved TVs above."
+                    } else {
+                      "All ${uiState.discoveredTvs.size} discovered TVs are active in Saved TVs above."
+                    },
+                  style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  textAlign = TextAlign.Center,
                 )
+              }
+            }
+          }
+        } else {
+          item {
+            Surface(
+              color = MaterialTheme.colorScheme.surface,
+              shape = RoundedCornerShape(18.dp),
+              border =
+                BorderStroke(
+                  width = 1.dp,
+                  color =
+                    if (uiState.isScanning) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                    else MaterialTheme.colorScheme.outlineVariant,
+                ),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+              ) {
+                RadarScannerScope(
+                  isScanning = uiState.isScanning,
+                  modifier = Modifier.size(104.dp).testTag("discovery_radar_animation"),
+                )
+                Column(
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  Text(
+                    text =
+                      if (uiState.isScanning) "Scanning local Wi-Fi..."
+                      else "Wi-Fi Discovery Idle",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                  )
+                  Text(
+                    text =
+                      if (uiState.isScanning) "Listening for _androidtvremote2._tcp devices"
+                      else "Tap Scan Wi-Fi to discover Android TVs on your network",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                  )
+                }
               }
             }
           }
@@ -646,7 +703,7 @@ fun ConnectionHubView(
             ActiveRadarStrip(modifier = Modifier.testTag("discovery_radar_strip"))
           }
         }
-        items(uiState.discoveredTvs, key = { "disc_${it.ipAddress}_${it.serviceName}" }) { tv ->
+        items(unsavedDiscoveredTvs, key = { "disc_${it.ipAddress}_${it.serviceName}" }) { tv ->
           DiscoveredTvCard(
             tv = tv,
             onConnect = { onConnectDiscoveredTv(tv) },
@@ -1012,6 +1069,9 @@ private fun ConnectionStatusHeroCard(
         when (currentStatus) {
           is ConnectionStatus.Connected -> {
             val latencySuffix = if (latencyMs != null) " • ${latencyMs}ms" else ""
+            val hostLabel =
+              if (currentStatus.port == RemoteControlClient.DEFAULT_REMOTE_PORT) currentStatus.ipAddress
+              else "${currentStatus.ipAddress}:${currentStatus.port}"
             Row(
               modifier = Modifier.fillMaxWidth(),
               verticalAlignment = Alignment.CenterVertically,
@@ -1039,7 +1099,7 @@ private fun ConnectionStatusHeroCard(
                   overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                  text = "TLS Connected • ${currentStatus.ipAddress}:${currentStatus.port}$latencySuffix",
+                  text = "TLS Connected • $hostLabel$latencySuffix",
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.tertiary,
                   maxLines = 1,
@@ -1236,7 +1296,21 @@ private fun SavedTvCard(
               overflow = TextOverflow.Ellipsis,
               modifier = Modifier.weight(1f, fill = false),
             )
-            if (isReachableOnline && !isActiveConnection) {
+            if (isActiveConnection) {
+              Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(999.dp),
+              ) {
+                Text(
+                  text = "Connected",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.primary,
+                  maxLines = 1,
+                  softWrap = false,
+                  modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+              }
+            } else if (isReachableOnline) {
               Surface(
                 color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f),
                 shape = RoundedCornerShape(999.dp),
@@ -1252,9 +1326,11 @@ private fun SavedTvCard(
               }
             }
           }
+          val addressPart =
+            if (savedTv.port == RemoteControlClient.DEFAULT_REMOTE_PORT) savedTv.ipAddress
+            else "${savedTv.ipAddress}:${savedTv.port}"
           Text(
-            text = "${savedTv.ipAddress}:${savedTv.port}" +
-              (if (!profileName.isNullOrBlank()) " • $profileName" else ""),
+            text = addressPart + (if (!profileName.isNullOrBlank()) " • $profileName" else ""),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,

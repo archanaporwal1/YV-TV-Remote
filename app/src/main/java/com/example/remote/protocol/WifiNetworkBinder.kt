@@ -155,6 +155,50 @@ object WifiNetworkBinder {
     return Socket()
   }
 
+  fun connectPlainSocketWithFallback(
+    context: Context?,
+    host: String,
+    port: Int,
+    timeoutMs: Int,
+    configure: (Socket) -> Unit = {},
+  ): Socket {
+    val wifiNetwork = if (isPrivateLanHost(host)) findActiveWifiNetwork(context) else null
+    val startedAt = System.currentTimeMillis()
+    if (wifiNetwork != null) {
+      var boundSocket: Socket? = null
+      try {
+        boundSocket = wifiNetwork.socketFactory.createSocket()
+        configure(boundSocket)
+        val boundTimeoutMs = (timeoutMs * 6 / 10).coerceIn(900, timeoutMs)
+        boundSocket.connect(InetSocketAddress(host, port), boundTimeoutMs)
+        return boundSocket
+      } catch (t: Throwable) {
+        if (t is VirtualMachineError) throw t
+        runCatching { boundSocket?.close() }
+        if (cachedWifiNetwork == wifiNetwork) {
+          cachedWifiNetwork = null
+        }
+      }
+    }
+
+    val elapsedMs = (System.currentTimeMillis() - startedAt).toInt().coerceAtLeast(0)
+    val fallbackTimeoutMs =
+      if (wifiNetwork != null) {
+        (timeoutMs - elapsedMs).coerceIn(800, 1_200)
+      } else {
+        timeoutMs
+      }
+    val unboundSocket = Socket()
+    try {
+      configure(unboundSocket)
+      unboundSocket.connect(InetSocketAddress(host, port), fallbackTimeoutMs)
+      return unboundSocket
+    } catch (t: Throwable) {
+      runCatching { unboundSocket.close() }
+      throw t
+    }
+  }
+
   fun isHostTcpReachable(
     context: Context?,
     host: String,
@@ -166,11 +210,15 @@ object WifiNetworkBinder {
     var socket: Socket? = null
     return try {
       socket =
-        createPlainSocket(context, cleanHost).apply {
-          tcpNoDelay = true
-          soTimeout = timeoutMs
+        connectPlainSocketWithFallback(
+          context = context,
+          host = cleanHost,
+          port = port,
+          timeoutMs = timeoutMs,
+        ) { s ->
+          s.tcpNoDelay = true
+          s.soTimeout = timeoutMs
         }
-      socket.connect(InetSocketAddress(cleanHost, port), timeoutMs)
       true
     } catch (_: Throwable) {
       false

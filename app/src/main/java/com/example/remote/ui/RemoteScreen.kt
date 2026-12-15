@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -82,6 +83,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,6 +115,7 @@ import com.example.remote.voice.AndroidSpeechRecognizerController
 import com.example.ui.theme.AmberStatus
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.isThemeDark
+import kotlinx.coroutines.launch
 
 @Composable
 fun YvTvRemoteApp(viewModel: RemoteViewModel) {
@@ -749,6 +752,8 @@ fun RemoteControlScreen(
       val showMedia = uiPrefs.showMediaTransport
       val density = LocalDensity.current
       var measuredModeRowHeight by remember { mutableStateOf(48.dp) }
+      val padPagerState = rememberPagerState(pageCount = { 2 })
+      val padPagerScope = rememberCoroutineScope()
 
       Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = outerHorizontalPad),
@@ -797,14 +802,16 @@ fun RemoteControlScreen(
               if (!showMedia) 0.dp
               else (realBodyBudget * 0.135f).coerceIn(48.dp, if (compact) 52.dp else 60.dp)
 
+            val dotsReserve = 22.dp
             val leftFixed =
-              measuredModeRowHeight + (if (showNav) adaptiveNavHeight + adaptiveGap else 0.dp) + adaptiveGap
+              measuredModeRowHeight + dotsReserve + (if (showNav) adaptiveNavHeight + adaptiveGap else 0.dp) + adaptiveGap
             val maxPodByHeight = (realBodyBudget - leftFixed).coerceAtLeast(140.dp)
             val maxPodByColWidth = (colWidth - 16.dp).coerceAtLeast(140.dp)
             val podCap = if (compact) 256.dp else 306.dp
             adaptivePodSize = minOf(maxPodByHeight, maxPodByColWidth, podCap).coerceAtLeast(140.dp)
           } else {
             val headerRowHeight = measuredModeRowHeight
+            val dotsReserve = 22.dp
             val activeSections =
               2 + (if (showNav) 1 else 0) + 1 + (if (showMedia) 1 else 0)
             val baseGapCount = (activeSections - 1).coerceAtLeast(1)
@@ -821,15 +828,16 @@ fun RemoteControlScreen(
 
             val minGap = if (realBodyBudget < 500.dp) 5.dp else if (compact) 6.dp else 8.dp
             val maxGap = if (compact) 14.dp else 22.dp
-            val fixedRowsHeight = headerRowHeight + adaptiveNavHeight + adaptiveConsoleHeight + adaptiveMediaHeight
-            val remainingForPadAndGaps = (realBodyBudget - fixedRowsHeight).coerceAtLeast(160.dp)
+            val fixedRowsHeight =
+              headerRowHeight + dotsReserve + adaptiveNavHeight + adaptiveConsoleHeight + adaptiveMediaHeight
+            val remainingForPadAndGaps = (realBodyBudget - fixedRowsHeight).coerceAtLeast(156.dp)
             val baselinePod = if (compact) 192.dp else 212.dp
             adaptiveGap = ((remainingForPadAndGaps - baselinePod) / baseGapCount).coerceIn(minGap, maxGap)
 
-            val maxPodByWidth = (innerAvailWidth - 12.dp).coerceAtLeast(152.dp)
-            val maxPodByHeight = (remainingForPadAndGaps - adaptiveGap * baseGapCount).coerceAtLeast(148.dp)
+            val maxPodByWidth = (innerAvailWidth - 12.dp).coerceAtLeast(148.dp)
+            val maxPodByHeight = (remainingForPadAndGaps - adaptiveGap * baseGapCount).coerceAtLeast(140.dp)
             val targetCap = if (compact) 238.dp else 296.dp
-            adaptivePodSize = minOf(maxPodByWidth, maxPodByHeight, targetCap).coerceAtLeast(148.dp)
+            adaptivePodSize = minOf(maxPodByWidth, maxPodByHeight, targetCap).coerceAtLeast(140.dp)
           }
 
           Column(
@@ -884,27 +892,24 @@ fun RemoteControlScreen(
                         measuredModeRowHeight = h
                       }
                     },
-                  onSwitch = onSwitchInputMode,
+                  onSwitch = { nextMode ->
+                    onSwitchInputMode(nextMode)
+                    if (padPagerState.currentPage != 0) {
+                      padPagerScope.launch { padPagerState.animateScrollToPage(0) }
+                    }
+                  },
                   onOpenOttApps = onOpenOttApps,
                   onOpenSearch = onOpenSearch,
                 )
-                if (uiState.inputMode == RemoteInputMode.DPAD) {
-                  ClassicDPadPod(
-                    onKey = onSendKey,
-                    onKeyHoldStart = onKeyHoldStart,
-                    onKeyHoldEnd = onKeyHoldEnd,
-                    compact = compact,
-                    targetSize = adaptivePodSize,
-                  )
-                } else {
-                  TouchpadSurfacePod(
-                    onKey = onSendKey,
-                    onKeyHoldStart = onKeyHoldStart,
-                    onKeyHoldEnd = onKeyHoldEnd,
-                    compact = compact,
-                    targetHeight = adaptivePodSize,
-                  )
-                }
+                SwipeableInputPadPager(
+                  inputMode = uiState.inputMode,
+                  pagerState = padPagerState,
+                  onKey = onSendKey,
+                  onKeyHoldStart = onKeyHoldStart,
+                  onKeyHoldEnd = onKeyHoldEnd,
+                  compact = compact,
+                  targetPodSize = adaptivePodSize,
+                )
                 AnimatedVisibility(visible = uiPrefs.showNavigationRow) {
                   PrimaryNavigationRow(
                     onKey = onSendKey,
@@ -988,28 +993,25 @@ fun RemoteControlScreen(
                       measuredModeRowHeight = h
                     }
                   },
-                onSwitch = onSwitchInputMode,
+                onSwitch = { nextMode ->
+                  onSwitchInputMode(nextMode)
+                  if (padPagerState.currentPage != 0) {
+                    padPagerScope.launch { padPagerState.animateScrollToPage(0) }
+                  }
+                },
                 onOpenOttApps = onOpenOttApps,
                 onOpenSearch = onOpenSearch,
               )
 
-              if (uiState.inputMode == RemoteInputMode.DPAD) {
-                ClassicDPadPod(
-                  onKey = onSendKey,
-                  onKeyHoldStart = onKeyHoldStart,
-                  onKeyHoldEnd = onKeyHoldEnd,
-                  compact = compact,
-                  targetSize = adaptivePodSize,
-                )
-              } else {
-                TouchpadSurfacePod(
-                  onKey = onSendKey,
-                  onKeyHoldStart = onKeyHoldStart,
-                  onKeyHoldEnd = onKeyHoldEnd,
-                  compact = compact,
-                  targetHeight = adaptivePodSize,
-                )
-              }
+              SwipeableInputPadPager(
+                inputMode = uiState.inputMode,
+                pagerState = padPagerState,
+                onKey = onSendKey,
+                onKeyHoldStart = onKeyHoldStart,
+                onKeyHoldEnd = onKeyHoldEnd,
+                compact = compact,
+                targetPodSize = adaptivePodSize,
+              )
 
               AnimatedVisibility(visible = uiPrefs.showNavigationRow) {
                 PrimaryNavigationRow(
@@ -1200,9 +1202,15 @@ private fun RemoteTopTelemetryBar(
       status is ConnectionStatus.Connected -> {
         val appPart = activeTvAppLabel.trim().takeIf { it.isNotEmpty() }
         val latencyPart = if (latencyMs != null) " • ${latencyMs}ms" else ""
+        val hostPart =
+          if (status.port == com.example.remote.protocol.RemoteControlClient.DEFAULT_REMOTE_PORT) status.ipAddress
+          else "${status.ipAddress}:${status.port}"
         val detail =
-          if (appPart != null) "$appPart • ${status.ipAddress}$latencyPart"
-          else "${status.ipAddress}:${status.port}$latencyPart • $activeProfileName"
+          when {
+            appPart != null -> "$appPart • $hostPart$latencyPart"
+            narrowWidth -> "$hostPart$latencyPart"
+            else -> "$hostPart$latencyPart • $activeProfileName"
+          }
         Triple(status.displayName, detail, MaterialTheme.colorScheme.tertiary)
       }
       !isWifiConnected ->

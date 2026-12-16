@@ -463,6 +463,27 @@ class RemotePreferencesStore(context: Context) {
     prefs.edit { putStringSet(KEY_DISMISSED_AUTO_SYNC_IDS, ids.toSet()) }
   }
 
+  fun loadLastInterstitialShownAtMs(): Long =
+    prefs.getLong(KEY_LAST_INTERSTITIAL_SHOWN_AT_MS, 0L).coerceAtLeast(0L)
+
+  fun loadRecentInterstitialTimestampsMs(): List<Long> {
+    val raw = prefs.getString(KEY_RECENT_INTERSTITIAL_TIMESTAMPS, null) ?: return emptyList()
+    return raw
+      .split(',')
+      .mapNotNull { it.trim().toLongOrNull() }
+      .filter { it > 0L }
+  }
+
+  fun saveInterstitialAdHistory(lastShownAtMs: Long, recentTimestampsMs: List<Long>) {
+    prefs.edit {
+      putLong(KEY_LAST_INTERSTITIAL_SHOWN_AT_MS, lastShownAtMs.coerceAtLeast(0L))
+      putString(
+        KEY_RECENT_INTERSTITIAL_TIMESTAMPS,
+        recentTimestampsMs.filter { it > 0L }.joinToString(","),
+      )
+    }
+  }
+
   companion object {
     private const val PREFS_NAME = "yvtv_remote_prefs"
     private const val KEY_PROFILES = "user_profiles_json"
@@ -477,6 +498,8 @@ class RemotePreferencesStore(context: Context) {
     private const val KEY_UI_PREFERENCES_JSON = "ui_preferences_json"
     private const val KEY_DETECTED_TV_APPS_JSON = "detected_tv_apps_json"
     private const val KEY_DISMISSED_AUTO_SYNC_IDS = "dismissed_auto_sync_ids"
+    private const val KEY_LAST_INTERSTITIAL_SHOWN_AT_MS = "last_interstitial_shown_at_ms"
+    private const val KEY_RECENT_INTERSTITIAL_TIMESTAMPS = "recent_interstitial_timestamps_ms"
     const val DEFAULT_PROFILE_ID = "profile_living_room"
   }
 }

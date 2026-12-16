@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -109,6 +110,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.remote.ads.AdMobAnchoredBanner
 import com.example.remote.data.SavedTvConnection
 import com.example.remote.data.UserProfile
 import com.example.remote.discovery.DiscoveredTv
@@ -1481,6 +1483,7 @@ fun SettingsModalSheet(
   onTestFeedback: () -> Unit,
   onToggleAutoReconnect: (Boolean) -> Unit,
   onOpenLegalTopic: (LegalHelpTopic) -> Unit = {},
+  showBannerAd: Boolean = true,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   ModalBottomSheet(
@@ -1489,11 +1492,17 @@ fun SettingsModalSheet(
     containerColor = MaterialTheme.colorScheme.surface,
     contentColor = MaterialTheme.colorScheme.onSurface,
   ) {
-    LazyColumn(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).testTag("settings_list"),
-      verticalArrangement = Arrangement.spacedBy(14.dp),
-      contentPadding = PaddingValues(bottom = 32.dp),
-    ) {
+    Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+      LazyColumn(
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .weight(1f, fill = false)
+            .padding(horizontal = 20.dp)
+            .testTag("settings_list"),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(bottom = 16.dp),
+      ) {
       item {
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -1748,7 +1757,7 @@ fun SettingsModalSheet(
               color = MaterialTheme.colorScheme.primary,
             )
             Text(
-              text = "Local-only Wi-Fi TV control with zero ads or tracking. Need help or want to report a bug?",
+              text = "Local-only Wi-Fi TV control. Need help, privacy details, or want to report a bug?",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1839,6 +1848,8 @@ fun SettingsModalSheet(
           )
         }
       }
+      }
+      AdMobAnchoredBanner(visible = showBannerAd)
     }
   }
 }

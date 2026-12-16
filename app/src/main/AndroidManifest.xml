@@ -57,6 +57,11 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.YVTVRemote">
+
+        <meta-data
+            android:name="com.google.android.gms.ads.APPLICATION_ID"
+            android:value="ca-app-pub-3553150965996503~1810056405" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

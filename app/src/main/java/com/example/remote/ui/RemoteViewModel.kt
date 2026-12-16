@@ -50,8 +50,11 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -167,6 +170,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
   private val _uiState = MutableStateFlow(RemoteUiState())
   val uiState: StateFlow<RemoteUiState> = _uiState.asStateFlow()
+
+  private val _adTransitionEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+  val adTransitionEvents: SharedFlow<Unit> = _adTransitionEvents.asSharedFlow()
 
   private var activePairingSession: PairingClient.ActivePairingSession? = null
   private var pendingTarget: PendingConnectionTarget? = null
@@ -1811,11 +1817,22 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun openConnectionHub() {
+    val wasHub = _uiState.value.showConnectionHub
+    val wasWelcome = _uiState.value.showWelcomeScreen
     _uiState.update { it.copy(showWelcomeScreen = false, showConnectionHub = true) }
+    if (!wasWelcome && !wasHub) {
+      _adTransitionEvents.tryEmit(Unit)
+    }
   }
 
   fun openRemoteScreen() {
+    val wasHub = _uiState.value.showConnectionHub
+    val wasWelcome = _uiState.value.showWelcomeScreen
+    val isPairing = _uiState.value.connectionStatus is ConnectionStatus.Pairing
     _uiState.update { it.copy(showWelcomeScreen = false, showConnectionHub = false) }
+    if (!wasWelcome && wasHub && !isPairing) {
+      _adTransitionEvents.tryEmit(Unit)
+    }
   }
 
   fun openSettingsSheet(show: Boolean) {

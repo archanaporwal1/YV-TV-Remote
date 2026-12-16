@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.remote.ads.AdMobAnchoredBanner
 
 private data class QuickVoicePrompt(
   val tag: String,
@@ -85,6 +87,7 @@ fun VoiceCommandSheet(
   onRunVoiceCommandText: (String) -> Unit,
   availableShortcuts: List<com.example.remote.data.TvAppShortcut> = emptyList(),
   verifiedOnTvIds: Set<String> = emptySet(),
+  showBannerAd: Boolean = true,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var fallbackCommandText by remember { mutableStateOf("") }
@@ -127,12 +130,13 @@ fun VoiceCommandSheet(
     containerColor = MaterialTheme.colorScheme.surface,
     contentColor = MaterialTheme.colorScheme.onSurface,
   ) {
-    LazyColumn(
-      modifier = Modifier.fillMaxWidth().testTag("voice_command_sheet"),
-      contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 20.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-      horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+      LazyColumn(
+        modifier = Modifier.fillMaxWidth().weight(1f, fill = false).testTag("voice_command_sheet"),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+      ) {
       // Header Row
       item(key = "header") {
         Row(
@@ -432,6 +436,8 @@ fun VoiceCommandSheet(
           }
         }
       }
+      }
+      AdMobAnchoredBanner(visible = showBannerAd)
     }
   }
 }

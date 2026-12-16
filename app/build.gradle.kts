@@ -167,6 +167,9 @@ dependencies {
   implementation(libs.protobuf.javalite)
   implementation(libs.bouncycastle.bcpkix)
 
+  // Google AdMob (Banner & Rewarded Interstitial)
+  implementation(libs.play.services.ads)
+
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

@@ -13,6 +13,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.remote.ads.AdMobController
 import com.example.remote.ui.RemoteViewModel
 import com.example.remote.ui.YvTvRemoteApp
 import com.example.ui.theme.YvTvRemoteTheme
@@ -26,6 +27,7 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
+    AdMobController.initialize(this)
     dispatchShareIntentIfPresent(intent)
     setContent {
       val initialThemeSelection =

@@ -1,8 +1,11 @@
 package com.example.remote.ads
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.ViewGroup
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -34,6 +37,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -50,6 +54,8 @@ import com.google.android.gms.ads.LoadAdError
 val LocalAdMobTestPlaceholderHeight = compositionLocalOf { 0.dp }
 private const val BANNER_RETRY_COOLDOWN_MS = 30_000L
 
+private val mainThreadHandler by lazy { Handler(Looper.getMainLooper()) }
+
 private class BannerSlotState(
   initialHasFailed: Boolean = false,
   initialFailedAtMs: Long = 0L,
@@ -58,12 +64,94 @@ private class BannerSlotState(
   var hasFailed by mutableStateOf(initialHasFailed)
   var failedAtMs by mutableLongStateOf(initialFailedAtMs)
   @Volatile var disposed: Boolean = false
+  val destroyed = AtomicBoolean(false)
 }
 
 private data class BannerAdHolder(
   val adView: AdView?,
   val state: BannerSlotState,
 )
+
+internal data class AnchoredBannerLayoutMetrics(
+  val layoutWidthPx: Int,
+  val targetWidthPx: Int,
+  val targetHeightPx: Int,
+  val visibleHeightPx: Int,
+  val placeX: Int,
+  val placeY: Int,
+)
+
+internal fun computeAnchoredBannerLayoutMetrics(
+  constraints: Constraints,
+  requestedWidthPx: Int,
+  requestedHeightPx: Int,
+  verticalPadPx: Int,
+  showExpandedBanner: Boolean,
+): AnchoredBannerLayoutMetrics {
+  val boundedMaxWidth =
+    if (constraints.hasBoundedWidth) constraints.maxWidth.coerceAtLeast(1)
+    else requestedWidthPx.coerceAtLeast(constraints.minWidth).coerceAtLeast(1)
+  val layoutWidthPx = boundedMaxWidth.coerceAtLeast(constraints.minWidth).coerceAtLeast(1)
+  val targetWidthPx = requestedWidthPx.coerceIn(1, boundedMaxWidth)
+
+  val boundedMaxHeight =
+    if (constraints.hasBoundedHeight) constraints.maxHeight.coerceAtLeast(1)
+    else Int.MAX_VALUE
+  val targetHeightPx = requestedHeightPx.coerceIn(1, boundedMaxHeight)
+
+  val rawVisibleHeight =
+    if (showExpandedBanner) targetHeightPx + (verticalPadPx * 2) else 0
+  val visibleHeightPx =
+    if (constraints.hasBoundedHeight) {
+      val minH = constraints.minHeight.coerceAtMost(constraints.maxHeight)
+      rawVisibleHeight.coerceIn(minH, constraints.maxHeight)
+    } else {
+      rawVisibleHeight.coerceAtLeast(constraints.minHeight)
+    }
+  val placeX = ((layoutWidthPx - targetWidthPx) / 2).coerceAtLeast(0)
+  val placeY = if (showExpandedBanner) verticalPadPx else 0
+  return AnchoredBannerLayoutMetrics(
+    layoutWidthPx = layoutWidthPx,
+    targetWidthPx = targetWidthPx,
+    targetHeightPx = targetHeightPx,
+    visibleHeightPx = visibleHeightPx,
+    placeX = placeX,
+    placeY = placeY,
+  )
+}
+
+internal fun postBannerSlotStateUpdate(
+  mainHandler: Handler = mainThreadHandler,
+  block: () -> Unit,
+) {
+  val posted = runCatching { mainHandler.post { runCatching { block() } } }.getOrDefault(false)
+  if (!posted) {
+    runCatching { block() }
+  }
+}
+
+internal fun destroyBannerAdViewSafely(
+  adView: AdView,
+  destroyedFlag: AtomicBoolean,
+  mainHandler: Handler = mainThreadHandler,
+) {
+  runCatching { adView.adListener = object : AdListener() {} }
+  runCatching { (adView.parent as? ViewGroup)?.removeView(adView) }
+  runCatching { adView.pause() }
+  val posted =
+    runCatching {
+      mainHandler.post {
+        if (destroyedFlag.compareAndSet(false, true)) {
+          runCatching { (adView.parent as? ViewGroup)?.removeView(adView) }
+          runCatching { adView.destroy() }
+        }
+      }
+    }.getOrDefault(false)
+  if (!posted && destroyedFlag.compareAndSet(false, true)) {
+    runCatching { (adView.parent as? ViewGroup)?.removeView(adView) }
+    runCatching { adView.destroy() }
+  }
+}
 
 internal fun createAnchoredBannerAdViewSafe(
   context: Context,
@@ -87,7 +175,7 @@ internal fun createAnchoredBannerAdViewSafe(
       adListener =
         object : AdListener() {
           override fun onAdLoaded() {
-            post { requestLayout() }
+            runCatching { post { runCatching { requestLayout() } } }
             onAdLoadedCallback()
           }
 
@@ -191,18 +279,24 @@ fun AdMobAnchoredBanner(
               adSize = adSize,
               autoLoad = false,
               onAdLoadedCallback = {
-                if (!slotState.disposed) {
-                  slotState.isLoaded = true
-                  slotState.hasFailed = false
+                postBannerSlotStateUpdate {
+                  if (!slotState.disposed) {
+                    slotState.isLoaded = true
+                    slotState.hasFailed = false
+                  }
                 }
               },
               onAdFailedCallback = {
                 if (createdView == null) {
                   failedDuringCreate = true
-                } else if (!slotState.disposed) {
-                  slotState.isLoaded = false
-                  slotState.hasFailed = true
-                  slotState.failedAtMs = System.currentTimeMillis()
+                } else {
+                  postBannerSlotStateUpdate {
+                    if (!slotState.disposed) {
+                      slotState.isLoaded = false
+                      slotState.hasFailed = true
+                      slotState.failedAtMs = System.currentTimeMillis()
+                    }
+                  }
                 }
               },
             )
@@ -266,11 +360,7 @@ fun AdMobAnchoredBanner(
         onDispose {
           slotState.disposed = true
           lifecycleOwner.lifecycle.removeObserver(observer)
-          runCatching { adView.adListener = object : AdListener() {} }
-          runCatching { (adView.parent as? ViewGroup)?.removeView(adView) }
-          runCatching { adView.pause() }
-          runCatching { adView.removeAllViews() }
-          runCatching { adView.destroy() }
+          destroyBannerAdViewSafely(adView = adView, destroyedFlag = slotState.destroyed)
         }
       }
     }
@@ -300,23 +390,25 @@ fun AdMobAnchoredBanner(
                 .fillMaxWidth()
                 .clipToBounds()
                 .layout { measurable, constraints ->
-                  val targetWidthPx = adWidthDp.dp.roundToPx().coerceAtMost(constraints.maxWidth)
-                  val targetHeightPx = adHeightDp.roundToPx()
-                  val verticalPadPx = 2.dp.roundToPx()
+                  val metrics =
+                    computeAnchoredBannerLayoutMetrics(
+                      constraints = constraints,
+                      requestedWidthPx = adWidthDp.dp.roundToPx(),
+                      requestedHeightPx = adHeightDp.roundToPx(),
+                      verticalPadPx = 2.dp.roundToPx(),
+                      showExpandedBanner = showExpandedBanner,
+                    )
                   val placeable =
                     measurable.measure(
                       constraints.copy(
-                        minWidth = targetWidthPx,
-                        maxWidth = targetWidthPx,
-                        minHeight = targetHeightPx,
-                        maxHeight = targetHeightPx,
+                        minWidth = metrics.targetWidthPx,
+                        maxWidth = metrics.targetWidthPx,
+                        minHeight = metrics.targetHeightPx,
+                        maxHeight = metrics.targetHeightPx,
                       )
                     )
-                  val visibleHeight =
-                    if (showExpandedBanner) placeable.height + (verticalPadPx * 2) else 0
-                  layout(constraints.maxWidth, visibleHeight) {
-                    val x = ((constraints.maxWidth - placeable.width) / 2).coerceAtLeast(0)
-                    placeable.placeRelative(x, if (showExpandedBanner) verticalPadPx else 0)
+                  layout(metrics.layoutWidthPx, metrics.visibleHeightPx) {
+                    placeable.placeRelative(metrics.placeX, metrics.placeY)
                   }
                 },
           ) {

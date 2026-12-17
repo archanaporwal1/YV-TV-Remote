@@ -180,6 +180,7 @@ class TvDiscoveryManager(context: Context) {
     stopScanInternal()
   }
 
+  @Synchronized
   private fun stopScanInternal() {
     mdnsProbeJob?.cancel()
     mdnsProbeJob = null

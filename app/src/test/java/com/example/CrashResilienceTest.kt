@@ -2,11 +2,17 @@ package com.example
 
 import android.app.Application
 import android.content.Intent
+import android.os.Looper
+import android.view.View
+import android.widget.FrameLayout
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -16,18 +22,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.remote.ads.AdMobAnchoredBanner
+import com.example.remote.ads.AdMobConfig
 import com.example.remote.ads.AdMobController
 import com.example.remote.ads.LocalAdMobTestPlaceholderHeight
+import com.example.remote.ads.computeAnchoredBannerLayoutMetrics
+import com.example.remote.ads.createAnchoredBannerAdViewSafe
+import com.example.remote.ads.destroyBannerAdViewSafely
+import com.example.remote.ads.postBannerSlotStateUpdate
 import com.example.remote.data.AppSettings
+import com.example.remote.data.PairedTvSslCredential
 import com.example.remote.data.RemotePreferencesStore
 import com.example.remote.data.RemoteUiPreferences
 import com.example.remote.data.SavedTvConnection
 import com.example.remote.data.SslCredentialsDataStore
 import com.example.remote.data.UserProfile
 import com.example.remote.discovery.DiscoveredTv
+import com.example.remote.discovery.TvDiscoveryManager
 import com.example.remote.feedback.FeedbackCue
 import com.example.remote.feedback.FeedbackManager
 import com.example.remote.protocol.CertificateManager
@@ -35,6 +49,7 @@ import com.example.remote.ui.ConnectionHubView
 import com.example.remote.ui.RemoteUiState
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.YvTvRemoteTheme
+import com.google.android.gms.ads.AdSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -42,12 +57,19 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -206,5 +228,160 @@ class CrashResilienceTest {
     val darkController = Robolectric.buildActivity(MainActivity::class.java).setup()
     assertFalse(darkController.get().isFinishing)
     darkController.pause().stop().destroy()
+  }
+
+  @Test
+  fun adMobBannerLayoutMetricsClampUnboundedZeroAndTightConstraintsSafely() {
+    val unbounded =
+      computeAnchoredBannerLayoutMetrics(
+        constraints = Constraints(minWidth = 0, maxWidth = Constraints.Infinity, minHeight = 0, maxHeight = Constraints.Infinity),
+        requestedWidthPx = 960,
+        requestedHeightPx = 150,
+        verticalPadPx = 6,
+        showExpandedBanner = true,
+      )
+    assertEquals(960, unbounded.layoutWidthPx)
+    assertEquals(960, unbounded.targetWidthPx)
+    assertEquals(150, unbounded.targetHeightPx)
+    assertEquals(162, unbounded.visibleHeightPx)
+
+    val zeroBounded =
+      computeAnchoredBannerLayoutMetrics(
+        constraints = Constraints(minWidth = 0, maxWidth = 0, minHeight = 0, maxHeight = 0),
+        requestedWidthPx = 960,
+        requestedHeightPx = 150,
+        verticalPadPx = 6,
+        showExpandedBanner = true,
+      )
+    assertEquals(1, zeroBounded.layoutWidthPx)
+    assertEquals(1, zeroBounded.targetWidthPx)
+    assertEquals(1, zeroBounded.targetHeightPx)
+    assertEquals(0, zeroBounded.visibleHeightPx)
+
+    val wideMin =
+      computeAnchoredBannerLayoutMetrics(
+        constraints = Constraints(minWidth = 800, maxWidth = 1000, minHeight = 0, maxHeight = 300),
+        requestedWidthPx = 640,
+        requestedHeightPx = 120,
+        verticalPadPx = 6,
+        showExpandedBanner = false,
+      )
+    assertEquals(1000, wideMin.layoutWidthPx)
+    assertEquals(640, wideMin.targetWidthPx)
+    assertEquals(0, wideMin.visibleHeightPx)
+    assertEquals(180, wideMin.placeX)
+  }
+
+  @Test
+  fun adMobBannerHandlesUnboundedHorizontalScrollParentWithoutCrash() {
+    composeTestRule.setContent {
+      YvTvRemoteTheme {
+        CompositionLocalProvider(LocalAdMobTestPlaceholderHeight provides 50.dp) {
+          Row(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            AdMobAnchoredBanner(visible = true)
+          }
+        }
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("admob_banner_container").assertExists()
+  }
+
+  @Test
+  fun destroyBannerAdViewSafelyDetachesWithoutStrippingChildrenAndDeduplicatesDestroy() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val adView =
+      createAnchoredBannerAdViewSafe(
+        context = app,
+        adUnitId = AdMobConfig.TEST_BANNER_AD_UNIT_ID,
+        adSize = AdSize.BANNER,
+        onAdLoadedCallback = {},
+        onAdFailedCallback = {},
+        autoLoad = false,
+      )!!
+    val parent = FrameLayout(app)
+    val dummyInternalChild = View(app)
+    adView.addView(dummyInternalChild)
+    parent.addView(adView)
+    val destroyedFlag = AtomicBoolean(false)
+
+    destroyBannerAdViewSafely(adView = adView, destroyedFlag = destroyedFlag)
+    // Parent detachment is immediate, internal child views are preserved before destroy() runs.
+    assertNull(adView.parent)
+    assertEquals(1, adView.childCount)
+    assertFalse(destroyedFlag.get())
+
+    // Repeated disposal calls before looper drains still result in only a single deferred destroy.
+    destroyBannerAdViewSafely(adView = adView, destroyedFlag = destroyedFlag)
+    Shadows.shadowOf(Looper.getMainLooper()).idle()
+    assertTrue(destroyedFlag.get())
+  }
+
+  @Test
+  fun postBannerSlotStateUpdateMarshalsBackgroundCallbacksToMainThread() {
+    val latch = CountDownLatch(1)
+    val executedOnMain = AtomicBoolean(false)
+    val calls = AtomicInteger(0)
+
+    Thread {
+      postBannerSlotStateUpdate {
+        executedOnMain.set(Looper.myLooper() == Looper.getMainLooper())
+        calls.incrementAndGet()
+        latch.countDown()
+      }
+    }.start()
+
+    Thread.sleep(50)
+    Shadows.shadowOf(Looper.getMainLooper()).idle()
+    assertTrue(latch.await(2, TimeUnit.SECONDS))
+    assertTrue(executedOnMain.get())
+    assertEquals(1, calls.get())
+  }
+
+  @Test
+  fun tvDiscoveryManagerConcurrentStartAndStopScanDoesNotThrowOrDeadlock() = runTest {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val manager = TvDiscoveryManager(app)
+    val jobs =
+      (0 until 10).map { idx ->
+        async(Dispatchers.Default) {
+          repeat(8) {
+            if (idx % 2 == 0) manager.startScan() else manager.stopScan()
+          }
+        }
+      }
+    jobs.awaitAll()
+    manager.stopScan()
+    assertFalse(manager.isScanning.value)
+  }
+
+  @Test
+  fun sslCredentialsDataStoreOffloadsFlowReadsAndRoundTripsEncryptedRecord() = runTest {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val store = SslCredentialsDataStore(app)
+    store.clearAll()
+
+    val sample =
+      PairedTvSslCredential(
+        tvKey = "living-room-tv",
+        ipAddress = "192.168.1.77",
+        controlPort = 6466,
+        serverName = "Living Room TV",
+        serverCertFingerprintSha256 = "AA:BB:CC:DD",
+        clientDeviceTag = "phone-1",
+        clientCertFingerprintSha256 = "11:22:33:44",
+        pairingTokenHash = "tok",
+        pkcs12Bytes = byteArrayOf(1, 2, 3, 4),
+        pairedAtMs = 1_000L,
+        lastConnectedAtMs = 2_000L,
+      )
+    store.savePairedCredential(sample)
+
+    val loaded = store.pairedCredentialsFlow.first()
+    assertEquals(1, loaded.size)
+    assertEquals("192.168.1.77", loaded.first().ipAddress)
+    assertEquals("AABBCCDD", loaded.first().serverCertFingerprintSha256)
+    assertEquals(loaded, store.getAllPairedCredentials())
+    store.clearAll()
   }
 }

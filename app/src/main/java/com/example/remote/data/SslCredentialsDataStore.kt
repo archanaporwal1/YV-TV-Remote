@@ -18,8 +18,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -139,15 +141,19 @@ class SslCredentialsDataStore(context: Context) {
    * Reactive stream of all paired TV SSL credentials stored for this device.
    */
   val pairedCredentialsFlow: Flow<List<PairedTvSslCredential>> =
-    safePreferencesFlow.map { prefs -> decodePairedCredentials(prefs) }
+    safePreferencesFlow
+      .map { prefs -> decodePairedCredentials(prefs) }
+      .flowOn(Dispatchers.IO)
 
   suspend fun getDeviceIdentity(): StoredDeviceSslIdentity? =
-    runCatching {
-      val prefs = safePreferencesFlow.first()
-      val encryptedPayload = prefs[KEY_DEVICE_IDENTITY] ?: return@runCatching null
-      val decryptedJson = cipher.decryptString(encryptedPayload) ?: return@runCatching null
-      parseDeviceIdentityJson(decryptedJson)
-    }.getOrNull()
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val prefs = safePreferencesFlow.first()
+        val encryptedPayload = prefs[KEY_DEVICE_IDENTITY] ?: return@runCatching null
+        val decryptedJson = cipher.decryptString(encryptedPayload) ?: return@runCatching null
+        parseDeviceIdentityJson(decryptedJson)
+      }.getOrNull()
+    }
 
   fun getDeviceIdentityBlocking(): StoredDeviceSslIdentity? =
     runBlocking(Dispatchers.IO) { getDeviceIdentity() }
@@ -165,7 +171,9 @@ class SslCredentialsDataStore(context: Context) {
   }
 
   suspend fun getAllPairedCredentials(): List<PairedTvSslCredential> =
-    decodePairedCredentials(safePreferencesFlow.first())
+    withContext(Dispatchers.IO) {
+      decodePairedCredentials(safePreferencesFlow.first())
+    }
 
   suspend fun getPairedCredentialByHost(ipAddress: String): PairedTvSslCredential? {
     val normalized = normalizeHost(ipAddress)

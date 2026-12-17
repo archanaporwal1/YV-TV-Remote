@@ -64,6 +64,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class RemoteInputMode {
   DPAD,
@@ -207,6 +208,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   @Volatile private var liveKeycodeInjectedDraft: String = ""
   @Volatile private var autoOpenedByTvIme: Boolean = false
   @Volatile private var dismissedImeFieldCounter: Int? = null
+  private val isViewModelCleared = AtomicBoolean(false)
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
   private var hasSeenInitialNetworkCallback = false
   private var sawWifiLost = false
@@ -947,65 +949,78 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
       val callback =
         object : ConnectivityManager.NetworkCallback() {
           override fun onAvailable(network: Network) {
-            val recoveredFromLoss = sawWifiLost
-            sawWifiLost = false
-            val newSig = WifiNetworkBinder.buildLinkSignature(cm.getLinkProperties(network))
-            val linkChanged =
-              newSig.isNotEmpty() && lastWifiLinkSignature.isNotEmpty() && newSig != lastWifiLinkSignature
-            if (newSig.isNotEmpty()) {
-              lastWifiLinkSignature = newSig
+            val newSig = runCatching { WifiNetworkBinder.buildLinkSignature(cm.getLinkProperties(network)) }.getOrDefault("")
+            viewModelScope.launch(Dispatchers.Main.immediate + safeCoroutineHandler) {
+              if (isViewModelCleared.get()) return@launch
+              val recoveredFromLoss = sawWifiLost
+              sawWifiLost = false
+              val linkChanged =
+                newSig.isNotEmpty() && lastWifiLinkSignature.isNotEmpty() && newSig != lastWifiLinkSignature
+              if (newSig.isNotEmpty()) {
+                lastWifiLinkSignature = newSig
+              }
+              _uiState.update { it.copy(isWifiConnected = true) }
+              probeSavedTvsReachability()
+              if (!hasSeenInitialNetworkCallback) {
+                hasSeenInitialNetworkCallback = true
+                return@launch
+              }
+              onWifiNetworkReadyOrChanged(resetPauseAndCounters = recoveredFromLoss || linkChanged)
             }
-            _uiState.update { it.copy(isWifiConnected = true) }
-            probeSavedTvsReachability()
-            if (!hasSeenInitialNetworkCallback) {
-              hasSeenInitialNetworkCallback = true
-              return
-            }
-            onWifiNetworkReadyOrChanged(resetPauseAndCounters = recoveredFromLoss || linkChanged)
           }
 
           override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
             if (!networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return
-            val recoveredFromLoss = sawWifiLost || !_uiState.value.isWifiConnected
-            sawWifiLost = false
-            val newSig = WifiNetworkBinder.buildLinkSignature(cm.getLinkProperties(network))
-            val linkChanged =
-              newSig.isNotEmpty() && lastWifiLinkSignature.isNotEmpty() && newSig != lastWifiLinkSignature
-            if (newSig.isNotEmpty()) {
-              lastWifiLinkSignature = newSig
-            }
-            _uiState.update { it.copy(isWifiConnected = true) }
-            if (recoveredFromLoss || linkChanged) {
-              probeSavedTvsReachability()
-              if (hasSeenInitialNetworkCallback) {
-                onWifiNetworkReadyOrChanged(resetPauseAndCounters = true)
+            val newSig = runCatching { WifiNetworkBinder.buildLinkSignature(cm.getLinkProperties(network)) }.getOrDefault("")
+            viewModelScope.launch(Dispatchers.Main.immediate + safeCoroutineHandler) {
+              if (isViewModelCleared.get()) return@launch
+              val recoveredFromLoss = sawWifiLost || !_uiState.value.isWifiConnected
+              sawWifiLost = false
+              val linkChanged =
+                newSig.isNotEmpty() && lastWifiLinkSignature.isNotEmpty() && newSig != lastWifiLinkSignature
+              if (newSig.isNotEmpty()) {
+                lastWifiLinkSignature = newSig
+              }
+              _uiState.update { it.copy(isWifiConnected = true) }
+              if (recoveredFromLoss || linkChanged) {
+                probeSavedTvsReachability()
+                if (hasSeenInitialNetworkCallback) {
+                  onWifiNetworkReadyOrChanged(resetPauseAndCounters = true)
+                }
               }
             }
           }
 
           override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-            val newSig = WifiNetworkBinder.buildLinkSignature(linkProperties)
-            if (newSig.isEmpty() || newSig == lastWifiLinkSignature) return
-            val hadPrevious = lastWifiLinkSignature.isNotEmpty()
-            lastWifiLinkSignature = newSig
-            _uiState.update { it.copy(isWifiConnected = true) }
-            probeSavedTvsReachability()
-            if (hadPrevious) {
-              onWifiNetworkReadyOrChanged(resetPauseAndCounters = true)
+            val newSig = runCatching { WifiNetworkBinder.buildLinkSignature(linkProperties) }.getOrDefault("")
+            if (newSig.isEmpty()) return
+            viewModelScope.launch(Dispatchers.Main.immediate + safeCoroutineHandler) {
+              if (isViewModelCleared.get()) return@launch
+              if (newSig == lastWifiLinkSignature) return@launch
+              val hadPrevious = lastWifiLinkSignature.isNotEmpty()
+              lastWifiLinkSignature = newSig
+              _uiState.update { it.copy(isWifiConnected = true) }
+              probeSavedTvsReachability()
+              if (hadPrevious) {
+                onWifiNetworkReadyOrChanged(resetPauseAndCounters = true)
+              }
             }
           }
 
           override fun onLost(network: Network) {
-            val stillHasWifi = WifiNetworkBinder.findActiveWifiNetwork(getApplication()) != null
-            if (!stillHasWifi) {
-              sawWifiLost = true
-              lastWifiLinkSignature = ""
-            }
-            _uiState.update { state ->
-              state.copy(
-                isWifiConnected = stillHasWifi,
-                onlineSavedTvIds = if (stillHasWifi) state.onlineSavedTvIds else emptySet(),
-              )
+            val stillHasWifi = runCatching { WifiNetworkBinder.findActiveWifiNetwork(getApplication()) != null }.getOrDefault(false)
+            viewModelScope.launch(Dispatchers.Main.immediate + safeCoroutineHandler) {
+              if (isViewModelCleared.get()) return@launch
+              if (!stillHasWifi) {
+                sawWifiLost = true
+                lastWifiLinkSignature = ""
+              }
+              _uiState.update { state ->
+                state.copy(
+                  isWifiConnected = stillHasWifi,
+                  onlineSavedTvIds = if (stillHasWifi) state.onlineSavedTvIds else emptySet(),
+                )
+              }
             }
           }
         }
@@ -3364,6 +3379,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   override fun onCleared() {
+    isViewModelCleared.set(true)
     super.onCleared()
     releaseHeldKeyIfNeeded()
     ottLaunchJob?.cancel()

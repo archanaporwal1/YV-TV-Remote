@@ -126,7 +126,7 @@ object AdMobController {
     }
   private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main + mainScopeHandler)
 
-  private var rewardedInterstitialAd: RewardedInterstitialAd? = null
+  @Volatile private var rewardedInterstitialAd: RewardedInterstitialAd? = null
   @Volatile private var frequencyLimiter: AdFrequencyLimiter? = null
 
   private val _isRewardedAdReady = MutableStateFlow(false)

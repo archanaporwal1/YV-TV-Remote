@@ -530,4 +530,31 @@ class AdMobIntegrationTest {
       continueBounds.bottom <= bannerBounds.top + 1.dp,
     )
   }
+
+  @Test
+  @Config(sdk = [24, 34, 36])
+  fun mainActivityColdStartsCleanlyAcrossMinSdkAndAndroid14To16() {
+    val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+    val activity = controller.get()
+
+    assertFalse(activity.isFinishing)
+    assertFalse(activity.isDestroyed)
+
+    controller.pause().stop().destroy()
+  }
+
+  @Test
+  fun certificateManagerDefersBouncyCastleProviderInitializationUntilNeeded() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val manager = com.example.remote.protocol.CertificateManager(app)
+    val delegateField =
+      com.example.remote.protocol.CertificateManager::class.java.getDeclaredField("bcProvider\$delegate")
+    delegateField.isAccessible = true
+    val lazyDelegate = delegateField.get(manager) as Lazy<*>
+
+    assertFalse(
+      "BouncyCastleProvider must stay lazy on startup until certificate generation is needed",
+      lazyDelegate.isInitialized(),
+    )
+  }
 }

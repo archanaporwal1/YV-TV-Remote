@@ -46,7 +46,9 @@ class CertificateManager(
   val keystoreFile: File = sslCredentialsStore.dataStoreFile
 
   private val legacyKeystoreFile: File = File(context.filesDir, KEYSTORE_FILE_NAME)
-  private val bcProvider = BouncyCastleProvider()
+  private val bcProvider: BouncyCastleProvider by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+    BouncyCastleProvider()
+  }
   private var cachedKeyStore: KeyStore? = null
   private var cachedDeviceTag: String? = null
   private val cachedHostKeyStores = ConcurrentHashMap<String, KeyStore>()

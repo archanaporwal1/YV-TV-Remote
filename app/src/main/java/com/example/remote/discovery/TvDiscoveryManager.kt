@@ -59,7 +59,7 @@ class TvDiscoveryManager(context: Context) {
   private val activeInfoCallbacks =
     ConcurrentHashMap<String, NsdManager.ServiceInfoCallback>()
   private val pendingRemovalJobs = ConcurrentHashMap<String, Job>()
-  private val callbackExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+  private val callbackExecutor by lazy { java.util.concurrent.Executors.newSingleThreadExecutor() }
 
   @Synchronized
   fun startScan() {

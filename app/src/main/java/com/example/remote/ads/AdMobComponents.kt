@@ -107,7 +107,8 @@ fun AdMobAnchoredBanner(
   }
 
   val context = LocalContext.current
-  val hostContext = remember(context) { context.findActivity() ?: context }
+  val hostActivity = remember(context) { context.findActivity() }
+  val hostContext = hostActivity ?: context
   val lifecycleOwner = LocalLifecycleOwner.current
   val isSdkReady by AdMobController.isSdkReady.collectAsStateWithLifecycle()
   val adsInitFailed by AdMobController.adsInitFailed.collectAsStateWithLifecycle()
@@ -150,7 +151,8 @@ fun AdMobAnchoredBanner(
 
         val adView =
           remember(hostContext, adUnitId, adWidthDp, isSdkReady, adsInitFailed, canShowAds) {
-            if (!isSdkReady || adsInitFailed || !canShowAds) {
+            val hostDestroyed = hostActivity?.let { it.isFinishing || it.isDestroyed } == true
+            if (!isSdkReady || adsInitFailed || !canShowAds || hostDestroyed) {
               null
             } else {
               createAnchoredBannerAdViewSafe(

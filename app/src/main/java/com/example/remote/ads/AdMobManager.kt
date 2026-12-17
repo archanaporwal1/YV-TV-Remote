@@ -117,7 +117,7 @@ object AdMobController {
 
   private val sdkInitStarted = AtomicBoolean(false)
   private val sdkInitialized = AtomicBoolean(false)
-  private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+  private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
   private var rewardedInterstitialAd: RewardedInterstitialAd? = null
   @Volatile private var frequencyLimiter: AdFrequencyLimiter? = null
@@ -156,54 +156,65 @@ object AdMobController {
     if (activity.isFinishing || activity.isDestroyed) {
       return
     }
-    val appContext = activity.applicationContext ?: activity
-    getOrCreateLimiter(appContext)
+    runCatching {
+      val appContext = activity.applicationContext ?: activity
+      getOrCreateLimiter(appContext)
 
-    if (sdkInitialized.get()) {
-      _adsInitFailed.value = false
-      _isSdkReady.value = true
-      preloadRewardedInterstitial(appContext)
-      return
-    }
-
-    val consentParams =
-      runCatching { ConsentRequestParameters.Builder().build() }.getOrNull()
-    val consentInfo =
-      runCatching { UserMessagingPlatform.getConsentInformation(appContext) }.getOrNull()
-
-    if (consentInfo != null && consentParams != null) {
-      if (runCatching { consentInfo.canRequestAds() }.getOrDefault(false)) {
-        initializeMobileAdsSdk(appContext)
-      } else {
-        // Ensure SDK initialization still proceeds if UMP stalls on devices without GMS.
-        mainScope.launch {
-          delay(UMP_SAFETY_TIMEOUT_MS)
-          if (!sdkInitStarted.get() && _canShowAds.value) {
-            initializeMobileAdsSdk(appContext)
-          }
-        }
+      if (sdkInitialized.get()) {
+        _adsInitFailed.value = false
+        _isSdkReady.value = true
+        preloadRewardedInterstitial(appContext)
+        return
       }
 
-      runCatching {
-        consentInfo.requestConsentInfoUpdate(
-          activity,
-          consentParams,
-          {
-            val canServeNow = runCatching { consentInfo.canRequestAds() }.getOrDefault(true)
-            if (activity.isFinishing || activity.isDestroyed) {
-              _canShowAds.value = canServeNow
-              if (canServeNow) {
-                initializeMobileAdsSdk(appContext)
-              } else {
-                _isSdkReady.value = true
-              }
-              return@requestConsentInfoUpdate
+      val consentParams =
+        runCatching { ConsentRequestParameters.Builder().build() }.getOrNull()
+      val consentInfo =
+        runCatching { UserMessagingPlatform.getConsentInformation(appContext) }.getOrNull()
+
+      if (consentInfo != null && consentParams != null) {
+        if (runCatching { consentInfo.canRequestAds() }.getOrDefault(false)) {
+          initializeMobileAdsSdk(appContext)
+        } else {
+          // Ensure SDK initialization still proceeds if UMP stalls on devices without GMS.
+          mainScope.launch {
+            delay(UMP_SAFETY_TIMEOUT_MS)
+            if (!sdkInitStarted.get() && _canShowAds.value) {
+              initializeMobileAdsSdk(appContext)
             }
-            runCatching {
-              UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) { loadError ->
-                if (loadError != null) {
-                  Log.w(TAG, "Consent form notice: ${loadError.message}")
+          }
+        }
+
+        runCatching {
+          consentInfo.requestConsentInfoUpdate(
+            activity,
+            consentParams,
+            {
+              val canServeNow = runCatching { consentInfo.canRequestAds() }.getOrDefault(true)
+              if (activity.isFinishing || activity.isDestroyed) {
+                _canShowAds.value = canServeNow
+                if (canServeNow) {
+                  initializeMobileAdsSdk(appContext)
+                } else {
+                  _isSdkReady.value = true
                 }
+                return@requestConsentInfoUpdate
+              }
+              runCatching {
+                UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) { loadError ->
+                  if (loadError != null) {
+                    Log.w(TAG, "Consent form notice: ${loadError.message}")
+                  }
+                  val allowed = runCatching { consentInfo.canRequestAds() }.getOrDefault(true)
+                  _canShowAds.value = allowed
+                  if (allowed) {
+                    initializeMobileAdsSdk(appContext)
+                  } else {
+                    _isSdkReady.value = true
+                  }
+                }
+              }.onFailure { err ->
+                Log.w(TAG, "Consent form skipped due to UI error: ${err.message}")
                 val allowed = runCatching { consentInfo.canRequestAds() }.getOrDefault(true)
                 _canShowAds.value = allowed
                 if (allowed) {
@@ -212,30 +223,25 @@ object AdMobController {
                   _isSdkReady.value = true
                 }
               }
-            }.onFailure { err ->
-              Log.w(TAG, "Consent form skipped due to UI error: ${err.message}")
-              val allowed = runCatching { consentInfo.canRequestAds() }.getOrDefault(true)
-              _canShowAds.value = allowed
-              if (allowed) {
+            },
+            { requestError ->
+              Log.w(TAG, "Consent info update skipped: ${requestError.message}")
+              if (runCatching { consentInfo.canRequestAds() }.getOrDefault(true) || !sdkInitialized.get()) {
                 initializeMobileAdsSdk(appContext)
-              } else {
-                _isSdkReady.value = true
               }
-            }
-          },
-          { requestError ->
-            Log.w(TAG, "Consent info update skipped: ${requestError.message}")
-            if (runCatching { consentInfo.canRequestAds() }.getOrDefault(true) || !sdkInitialized.get()) {
-              initializeMobileAdsSdk(appContext)
-            }
-          },
-        )
-      }.onFailure { err ->
-        Log.w(TAG, "Consent info update failed cleanly: ${err.message}")
+            },
+          )
+        }.onFailure { err ->
+          Log.w(TAG, "Consent info update failed cleanly: ${err.message}")
+          initializeMobileAdsSdk(appContext)
+        }
+      } else {
         initializeMobileAdsSdk(appContext)
       }
-    } else {
-      initializeMobileAdsSdk(appContext)
+    }.onFailure { err ->
+      Log.e(TAG, "AdMob controller initialization skipped cleanly", err)
+      _adsInitFailed.value = true
+      _isSdkReady.value = true
     }
   }
 

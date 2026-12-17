@@ -24,8 +24,9 @@ object WifiNetworkBinder {
   fun ensureInitialized(context: Context?) {
     if (context == null || !initialized.compareAndSet(false, true)) return
     runCatching {
+      val appCtx = context.applicationContext ?: context
       val cm =
-        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+        appCtx.getSystemService(Context.CONNECTIVITY_SERVICE)
           as? ConnectivityManager ?: return
       cachedWifiNetwork = findWifiNetworkViaApi(cm)
       val request =
@@ -128,8 +129,9 @@ object WifiNetworkBinder {
     if (context == null) return null
     ensureInitialized(context)
     return runCatching {
+      val appCtx = context.applicationContext ?: context
       val cm =
-        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+        appCtx.getSystemService(Context.CONNECTIVITY_SERVICE)
           as? ConnectivityManager ?: return null
       val cached = cachedWifiNetwork
       if (cached != null) {

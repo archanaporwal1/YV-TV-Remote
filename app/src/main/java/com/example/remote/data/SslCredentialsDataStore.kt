@@ -121,7 +121,8 @@ data class PairedTvSslCredential(
  */
 class SslCredentialsDataStore(context: Context) {
 
-  private val storageDir: File = File(context.filesDir, DATASTORE_DIR_NAME).apply { mkdirs() }
+  private val storageDir: File =
+    File(context.filesDir, DATASTORE_DIR_NAME).apply { runCatching { mkdirs() } }
   val dataStoreFile: File = File(storageDir, DATASTORE_FILE_NAME)
   private val cipher = SslCredentialCipher(storageDir)
   private val dataStore: DataStore<Preferences> = getOrCreateDataStore(dataStoreFile)

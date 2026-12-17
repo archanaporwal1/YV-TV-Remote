@@ -27,7 +27,6 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
-    AdMobController.initialize(this)
     dispatchShareIntentIfPresent(intent)
     setContent {
       val initialThemeSelection =
@@ -64,6 +63,11 @@ class MainActivity : ComponentActivity() {
         accentTheme = accentTheme,
       ) {
         YvTvRemoteApp(viewModel = remoteViewModel)
+      }
+    }
+    window?.decorView?.post {
+      if (!isFinishing && !isDestroyed) {
+        runCatching { AdMobController.initialize(this@MainActivity) }
       }
     }
   }

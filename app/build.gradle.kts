@@ -167,7 +167,8 @@ dependencies {
   implementation(libs.protobuf.javalite)
   implementation(libs.bouncycastle.bcpkix)
 
-  // Google AdMob (Banner & Rewarded Interstitial)
+  // Google AdMob (Banner & Rewarded Interstitial) + Android 14+/36 WorkManager upgrade
+  implementation(libs.androidx.work.runtime)
   implementation(libs.play.services.ads)
 
   testImplementation(libs.androidx.compose.ui.test.junit4)

@@ -9,12 +9,8 @@
   <methods>;
 }
 
-# Keep BouncyCastle JCA provider & X.509 certificate generation classes instantiated dynamically
--keep class org.bouncycastle.jce.provider.** { *; }
--keep class org.bouncycastle.jcajce.provider.** { *; }
--keep class org.bouncycastle.cert.** { *; }
--keep class org.bouncycastle.operator.** { *; }
--keep class org.bouncycastle.asn1.** { *; }
+# Keep BouncyCastle JCA provider, PQC algorithms, & crypto constraint checks loaded reflectively
+-keep class org.bouncycastle.** { *; }
 
 # BouncyCastle optional desktop/JVM references not present on Android
 -dontwarn org.bouncycastle.**

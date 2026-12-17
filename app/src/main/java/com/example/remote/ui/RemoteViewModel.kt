@@ -229,7 +229,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     }
 
   init {
-    WifiNetworkBinder.ensureInitialized(application)
+    runCatching { WifiNetworkBinder.ensureInitialized(application) }
     runCatching { loadStoredState() }
     startOrderedKeyDispatcher()
     observeSslCredentials()

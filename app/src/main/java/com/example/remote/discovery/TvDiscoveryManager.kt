@@ -5,6 +5,7 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,7 +51,11 @@ class TvDiscoveryManager(context: Context) {
   private val _scanError = MutableStateFlow<String?>(null)
   val scanError: StateFlow<String?> = _scanError.asStateFlow()
 
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val ioExceptionHandler =
+    CoroutineExceptionHandler { _, throwable ->
+      if (throwable is VirtualMachineError) throw throwable
+    }
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + ioExceptionHandler)
   private var resolveQueueChannel: Channel<NsdServiceInfo>? = null
   private var resolveWorkerJob: Job? = null
   private var mdnsProbeJob: Job? = null

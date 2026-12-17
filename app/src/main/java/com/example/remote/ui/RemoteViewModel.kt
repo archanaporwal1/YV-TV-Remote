@@ -773,7 +773,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
               val isPreviouslyPaired =
                 _uiState.value.savedConnections.any { it.ipAddress == target.ipAddress } ||
                   normalizedTargetHost in pairedCredentialHosts ||
-                  certificateManager.hasStoredCredentialForHost(target.ipAddress)
+                  withContext(Dispatchers.IO) {
+                    certificateManager.hasStoredCredentialForHostAsync(target.ipAddress)
+                  }
               if (postPairingReconnectRetryAvailable) {
                 postPairingReconnectRetryAvailable = false
                 autoReconnectJob?.cancel()

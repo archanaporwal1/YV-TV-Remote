@@ -536,7 +536,7 @@ private fun QuickAddOttChipRow(
     contentPadding = PaddingValues(vertical = 2.dp),
     modifier = Modifier.testTag(rowTag),
   ) {
-    items(presets, key = { it.id }) { preset ->
+    items(presets.distinctBy { it.id }, key = { it.id }) { preset ->
       Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         shape = RoundedCornerShape(14.dp),

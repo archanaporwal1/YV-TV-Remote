@@ -366,7 +366,7 @@ fun VoiceCommandSheet(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(adaptivePrompts, key = { it.tag }) { item ->
+            items(adaptivePrompts.distinctBy { it.tag }, key = { it.tag }) { item ->
               SuggestionChip(
                 onClick = { onRunVoiceCommandText(item.phrase) },
                 label = { Text(item.phrase, maxLines = 1, softWrap = false) },

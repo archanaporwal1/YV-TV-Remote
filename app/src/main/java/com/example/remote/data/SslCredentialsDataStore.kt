@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -129,11 +130,9 @@ class SslCredentialsDataStore(context: Context) {
 
   private val safePreferencesFlow: Flow<Preferences> =
     dataStore.data.catch { throwable ->
-      if (throwable is IOException) {
-        emit(emptyPreferences())
-      } else {
-        throw throwable
-      }
+      if (throwable is CancellationException) throw throwable
+      if (throwable is VirtualMachineError) throw throwable
+      emit(emptyPreferences())
     }
 
   /**
@@ -142,12 +141,13 @@ class SslCredentialsDataStore(context: Context) {
   val pairedCredentialsFlow: Flow<List<PairedTvSslCredential>> =
     safePreferencesFlow.map { prefs -> decodePairedCredentials(prefs) }
 
-  suspend fun getDeviceIdentity(): StoredDeviceSslIdentity? {
-    val prefs = safePreferencesFlow.first()
-    val encryptedPayload = prefs[KEY_DEVICE_IDENTITY] ?: return null
-    val decryptedJson = cipher.decryptString(encryptedPayload) ?: return null
-    return parseDeviceIdentityJson(decryptedJson)
-  }
+  suspend fun getDeviceIdentity(): StoredDeviceSslIdentity? =
+    runCatching {
+      val prefs = safePreferencesFlow.first()
+      val encryptedPayload = prefs[KEY_DEVICE_IDENTITY] ?: return@runCatching null
+      val decryptedJson = cipher.decryptString(encryptedPayload) ?: return@runCatching null
+      parseDeviceIdentityJson(decryptedJson)
+    }.getOrNull()
 
   fun getDeviceIdentityBlocking(): StoredDeviceSslIdentity? =
     runBlocking(Dispatchers.IO) { getDeviceIdentity() }
@@ -327,11 +327,12 @@ class SslCredentialsDataStore(context: Context) {
     }
   }
 
-  private fun decodePairedCredentials(prefs: Preferences): List<PairedTvSslCredential> {
-    val encryptedPayload = prefs[KEY_PAIRED_TV_CREDENTIALS] ?: return emptyList()
-    val decryptedJson = cipher.decryptString(encryptedPayload) ?: return emptyList()
-    return parsePairedCredentialsJson(decryptedJson)
-  }
+  private fun decodePairedCredentials(prefs: Preferences): List<PairedTvSslCredential> =
+    runCatching {
+      val encryptedPayload = prefs[KEY_PAIRED_TV_CREDENTIALS] ?: return@runCatching emptyList()
+      val decryptedJson = cipher.decryptString(encryptedPayload) ?: return@runCatching emptyList()
+      parsePairedCredentialsJson(decryptedJson)
+    }.getOrDefault(emptyList())
 
   private fun serializeDeviceIdentityJson(identity: StoredDeviceSslIdentity): String =
     JSONObject()

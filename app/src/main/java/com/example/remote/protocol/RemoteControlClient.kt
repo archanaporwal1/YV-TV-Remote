@@ -17,6 +17,7 @@ import com.example.proto.remote.RemotePingResponse
 import com.example.proto.remote.RemoteSetActive
 import com.example.remote.data.OttLaunchPlan
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -289,7 +290,11 @@ class RemoteControlClient(
           _tvImeFieldText.value = ""
           _isTvKeyboardOpen.value = false
 
-          val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+          val sessionExceptionHandler =
+            CoroutineExceptionHandler { _, throwable ->
+              if (throwable is VirtualMachineError) throw throwable
+            }
+          val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + sessionExceptionHandler)
           scope = sessionScope
           readerJob =
             sessionScope.launch {

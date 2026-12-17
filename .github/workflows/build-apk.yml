@@ -114,6 +114,11 @@ jobs:
               --out "Smart-TV-Remote-v${VER}-debug.apk" \
               aligned-debug.apk
             "$BT/apksigner" verify "Smart-TV-Remote-v${VER}-debug.apk"
+            if "$BT/zipalign" 2>&1 | grep -q -- '-P <pagesize_kb>'; then
+              "$BT/zipalign" -c -P 16 4 "Smart-TV-Remote-v${VER}-debug.apk"
+            else
+              "$BT/zipalign" -c -p 4 "Smart-TV-Remote-v${VER}-debug.apk"
+            fi
 
             APK="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
             test -f "$APK"
@@ -130,6 +135,11 @@ jobs:
               --out "Smart-TV-Remote-v${VER}.apk" \
               aligned.apk
             "$BT/apksigner" verify "Smart-TV-Remote-v${VER}.apk"
+            if "$BT/zipalign" 2>&1 | grep -q -- '-P <pagesize_kb>'; then
+              "$BT/zipalign" -c -P 16 4 "Smart-TV-Remote-v${VER}.apk"
+            else
+              "$BT/zipalign" -c -p 4 "Smart-TV-Remote-v${VER}.apk"
+            fi
 
             AAB="$(find app/build/outputs/bundle/release -name '*.aab' | head -n 1)"
             test -f "$AAB"
@@ -141,6 +151,12 @@ jobs:
               "Smart-TV-Remote-v${VER}.aab" \
               "$FINAL_ALIAS"
             jarsigner -verify "Smart-TV-Remote-v${VER}.aab"
+
+            SHA_DEBUG="$("$BT/apksigner" verify --print-certs "Smart-TV-Remote-v${VER}-debug.apk" | awk -F': ' '/SHA-256 digest/{print tolower($NF); exit}')"
+            SHA_RELEASE="$("$BT/apksigner" verify --print-certs "Smart-TV-Remote-v${VER}.apk" | awk -F': ' '/SHA-256 digest/{print tolower($NF); exit}')"
+            SHA_AAB="$(keytool -printcert -jarfile "Smart-TV-Remote-v${VER}.aab" | awk -F': ' '/SHA256:/{gsub(/:/,"",$NF); print tolower($NF); exit}')"
+            echo "Verified signing SHA-256 -> Debug APK: $SHA_DEBUG | Release APK: $SHA_RELEASE | AAB: $SHA_AAB"
+            test -n "$SHA_DEBUG" && test "$SHA_DEBUG" = "$SHA_RELEASE" && test "$SHA_RELEASE" = "$SHA_AAB"
 
             rm -f aligned.apk aligned-debug.apk my-upload-key.jks *.idsig
 

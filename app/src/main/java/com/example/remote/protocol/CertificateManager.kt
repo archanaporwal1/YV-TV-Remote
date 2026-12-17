@@ -163,6 +163,17 @@ class CertificateManager(
     return sslCredentialsStore.getPairedCredentialByHostBlocking(normalizedIp) != null
   }
 
+  suspend fun hasStoredCredentialForHostAsync(ipAddress: String): Boolean {
+    val normalizedIp = SslCredentialsDataStore.normalizeHost(ipAddress)
+    if (normalizedIp.isEmpty()) return false
+    val cachedHit =
+      synchronized(this) {
+        cachedHostKeyStores.containsKey(normalizedIp)
+      }
+    if (cachedHit) return true
+    return sslCredentialsStore.hasPairedCredential(normalizedIp)
+  }
+
   private fun resolveKeyStoreForHost(normalizedHost: String): KeyStore? {
     cachedHostKeyStores[normalizedHost]?.let { return it }
     val paired = sslCredentialsStore.getPairedCredentialByHostBlocking(normalizedHost) ?: return null

@@ -50,6 +50,21 @@ import com.google.android.gms.ads.LoadAdError
 val LocalAdMobTestPlaceholderHeight = compositionLocalOf { 0.dp }
 private const val BANNER_RETRY_COOLDOWN_MS = 30_000L
 
+private class BannerSlotState(
+  initialHasFailed: Boolean = false,
+  initialFailedAtMs: Long = 0L,
+) {
+  var isLoaded by mutableStateOf(false)
+  var hasFailed by mutableStateOf(initialHasFailed)
+  var failedAtMs by mutableLongStateOf(initialFailedAtMs)
+  @Volatile var disposed: Boolean = false
+}
+
+private data class BannerAdHolder(
+  val adView: AdView?,
+  val state: BannerSlotState,
+)
+
 internal fun createAnchoredBannerAdViewSafe(
   context: Context,
   adUnitId: String,
@@ -133,120 +148,147 @@ fun AdMobAnchoredBanner(
   val isSdkReady by AdMobController.isSdkReady.collectAsStateWithLifecycle()
   val adsInitFailed by AdMobController.adsInitFailed.collectAsStateWithLifecycle()
   val canShowAds by AdMobController.canShowAds.collectAsStateWithLifecycle()
-  var isAdLoaded by remember(adUnitId) { mutableStateOf(false) }
-  var hasLoadFailed by remember(adUnitId) { mutableStateOf(false) }
-  var lastFailedAtMs by remember(adUnitId) { mutableLongStateOf(0L) }
   var retryGeneration by remember(adUnitId) { mutableIntStateOf(0) }
-  val shouldCollapse = hasLoadFailed || adsInitFailed || !canShowAds
-  val showExpandedBanner = isAdLoaded && !shouldCollapse
 
-  Surface(
-    color = MaterialTheme.colorScheme.surface,
-    modifier = modifier.fillMaxWidth().testTag("admob_banner_container"),
+  BoxWithConstraints(
+    modifier = modifier.fillMaxWidth(),
+    contentAlignment = Alignment.Center,
   ) {
-    Column(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-      AnimatedVisibility(
-        visible = showExpandedBanner,
-        enter = fadeIn() + expandVertically(),
-        exit = fadeOut() + shrinkVertically(),
+    val hasMeasurableWidth = !maxWidth.value.isFinite() || maxWidth.value >= 200f
+    val finiteMaxWidthDp =
+      if (maxWidth.value.isFinite() && maxWidth.value >= 200f) maxWidth.value.toInt() else 320
+    val adWidthDp = finiteMaxWidthDp.coerceIn(320, 728)
+    val adSize =
+      remember(hostContext, adWidthDp) {
+        runCatching {
+          AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(hostContext, adWidthDp)
+        }.getOrNull()?.takeIf { it.width > 0 && it.height > 0 } ?: AdSize.BANNER
+      }
+    val adHeightDp = adSize.height.coerceAtLeast(50).dp
+
+    val holder =
+      remember(
+        hostContext,
+        adUnitId,
+        adWidthDp,
+        hasMeasurableWidth,
+        isSdkReady,
+        adsInitFailed,
+        canShowAds,
+        retryGeneration,
       ) {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        val hostDestroyed = hostActivity?.let { it.isFinishing || it.isDestroyed } == true
+        if (!hasMeasurableWidth || !isSdkReady || adsInitFailed || !canShowAds || hostDestroyed) {
+          BannerAdHolder(adView = null, state = BannerSlotState())
+        } else {
+          val slotState = BannerSlotState()
+          var createdView: AdView? = null
+          var failedDuringCreate = false
+          createdView =
+            createAnchoredBannerAdViewSafe(
+              context = hostContext,
+              adUnitId = adUnitId,
+              adSize = adSize,
+              autoLoad = false,
+              onAdLoadedCallback = {
+                if (!slotState.disposed) {
+                  slotState.isLoaded = true
+                  slotState.hasFailed = false
+                }
+              },
+              onAdFailedCallback = {
+                if (createdView == null) {
+                  failedDuringCreate = true
+                } else if (!slotState.disposed) {
+                  slotState.isLoaded = false
+                  slotState.hasFailed = true
+                  slotState.failedAtMs = System.currentTimeMillis()
+                }
+              },
+            )
+          if (createdView == null && failedDuringCreate) {
+            BannerAdHolder(
+              adView = null,
+              state =
+                BannerSlotState(
+                  initialHasFailed = true,
+                  initialFailedAtMs = System.currentTimeMillis(),
+                ),
+            )
+          } else {
+            BannerAdHolder(adView = createdView, state = slotState)
+          }
+        }
       }
 
-      BoxWithConstraints(
-        modifier = Modifier.fillMaxWidth(),
-        contentAlignment = Alignment.Center,
-      ) {
-        val finiteMaxWidthDp =
-          if (maxWidth.value.isFinite() && maxWidth.value > 0f) maxWidth.value.toInt() else 320
-        val adWidthDp = finiteMaxWidthDp.coerceIn(320, 728)
-        val adSize =
-          remember(hostContext, adWidthDp) {
-            runCatching {
-              AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(hostContext, adWidthDp)
-            }.getOrNull()?.takeIf { it.width > 0 && it.height > 0 } ?: AdSize.BANNER
-          }
-        val adHeightDp = adSize.height.coerceAtLeast(50).dp
+    val adView = holder.adView
+    val slotState = holder.state
+    val shouldCollapse = slotState.hasFailed || adsInitFailed || !canShowAds
+    val showExpandedBanner = slotState.isLoaded && !shouldCollapse
 
-        val adView =
-          remember(
-            hostContext,
-            adUnitId,
-            adWidthDp,
-            isSdkReady,
-            adsInitFailed,
-            canShowAds,
-            retryGeneration,
-          ) {
-            val hostDestroyed = hostActivity?.let { it.isFinishing || it.isDestroyed } == true
-            if (!isSdkReady || adsInitFailed || !canShowAds || hostDestroyed) {
-              null
-            } else {
-              isAdLoaded = false
-              hasLoadFailed = false
-              createAnchoredBannerAdViewSafe(
-                context = hostContext,
-                adUnitId = adUnitId,
-                adSize = adSize,
-                autoLoad = false,
-                onAdLoadedCallback = {
-                  isAdLoaded = true
-                  hasLoadFailed = false
-                },
-                onAdFailedCallback = {
-                  isAdLoaded = false
-                  hasLoadFailed = true
-                  lastFailedAtMs = System.currentTimeMillis()
-                },
-              )
-            }
-          }
-
-        DisposableEffect(lifecycleOwner, adView) {
-          if (adView == null) {
-            onDispose {}
-          } else {
-            var loadTriggered = false
-            var isDisposed = false
-            adView.post {
-              val hostDestroyed = hostActivity?.let { it.isFinishing || it.isDestroyed } == true
-              if (!isDisposed && !loadTriggered && !hostDestroyed) {
-                loadTriggered = true
-                runCatching { adView.loadAd(AdRequest.Builder().build()) }
-                  .onFailure {
-                    isAdLoaded = false
-                    hasLoadFailed = true
-                    lastFailedAtMs = System.currentTimeMillis()
-                  }
-              }
-            }
-            val observer = LifecycleEventObserver { _, event ->
-              when (event) {
-                Lifecycle.Event.ON_RESUME -> {
-                  runCatching { adView.resume() }
-                  if (hasLoadFailed &&
-                    !adsInitFailed &&
-                    canShowAds &&
-                    (System.currentTimeMillis() - lastFailedAtMs) >= BANNER_RETRY_COOLDOWN_MS
-                  ) {
-                    hasLoadFailed = false
-                    retryGeneration += 1
-                  }
+    DisposableEffect(lifecycleOwner, holder) {
+      if (adView == null) {
+        onDispose { slotState.disposed = true }
+      } else {
+        var loadTriggered = false
+        adView.post {
+          val hostDestroyed = hostActivity?.let { it.isFinishing || it.isDestroyed } == true
+          if (!slotState.disposed && !loadTriggered && !hostDestroyed) {
+            loadTriggered = true
+            runCatching { adView.loadAd(AdRequest.Builder().build()) }
+              .onFailure {
+                if (!slotState.disposed) {
+                  slotState.isLoaded = false
+                  slotState.hasFailed = true
+                  slotState.failedAtMs = System.currentTimeMillis()
                 }
-                Lifecycle.Event.ON_PAUSE -> runCatching { adView.pause() }
-                else -> Unit
+              }
+          }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+          if (slotState.disposed) return@LifecycleEventObserver
+          when (event) {
+            Lifecycle.Event.ON_RESUME -> {
+              runCatching { adView.resume() }
+              if (slotState.hasFailed &&
+                !adsInitFailed &&
+                canShowAds &&
+                (System.currentTimeMillis() - slotState.failedAtMs) >= BANNER_RETRY_COOLDOWN_MS
+              ) {
+                retryGeneration += 1
               }
             }
-            lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose {
-              isDisposed = true
-              lifecycleOwner.lifecycle.removeObserver(observer)
-              runCatching { adView.destroy() }
-            }
+            Lifecycle.Event.ON_PAUSE -> runCatching { adView.pause() }
+            else -> Unit
           }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+          slotState.disposed = true
+          lifecycleOwner.lifecycle.removeObserver(observer)
+          runCatching { adView.adListener = object : AdListener() {} }
+          runCatching { (adView.parent as? ViewGroup)?.removeView(adView) }
+          runCatching { adView.pause() }
+          runCatching { adView.removeAllViews() }
+          runCatching { adView.destroy() }
+        }
+      }
+    }
+
+    Surface(
+      color = MaterialTheme.colorScheme.surface,
+      modifier = Modifier.fillMaxWidth().testTag("admob_banner_container"),
+    ) {
+      Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+      ) {
+        AnimatedVisibility(
+          visible = showExpandedBanner,
+          enter = fadeIn() + expandVertically(),
+          exit = fadeOut() + shrinkVertically(),
+        ) {
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
 
         if (adView != null && !shouldCollapse) {
@@ -280,7 +322,13 @@ fun AdMobAnchoredBanner(
           ) {
             key(adView) {
               AndroidView(
-                factory = { adView },
+                factory = {
+                  runCatching { (adView.parent as? ViewGroup)?.removeView(adView) }
+                  adView
+                },
+                onRelease = { view ->
+                  runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+                },
                 modifier = Modifier.fillMaxWidth().height(adHeightDp),
               )
             }

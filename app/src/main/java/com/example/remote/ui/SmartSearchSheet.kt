@@ -342,7 +342,7 @@ fun SmartSearchSheet(
               Text("Global Search", maxLines = 1, softWrap = false)
             }
           }
-          items(quickSearchTargets, key = { it.id }) { target ->
+          items(quickSearchTargets.distinctBy { it.id }, key = { it.id }) { target ->
             val tag =
               if (target.id == "youtube") "tv_search_youtube_button"
               else "tv_search_target_${target.id}"

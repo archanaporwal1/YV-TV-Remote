@@ -614,7 +614,7 @@ fun CustomizeUiSheet(
             modifier = Modifier.padding(top = 4.dp),
           )
         }
-        items(uiPrefs.customShortcuts, key = { "custom_ott_row_${it.id}" }) { custom ->
+        items(uiPrefs.customShortcuts.distinctBy { it.id }, key = { "custom_ott_row_${it.id}" }) { custom ->
           Surface(
             color = MaterialTheme.colorScheme.surfaceVariant,
             shape = RoundedCornerShape(16.dp),

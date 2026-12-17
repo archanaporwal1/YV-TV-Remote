@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import android.view.KeyEvent
@@ -16,6 +17,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.remote.ads.AdMobController
 import com.example.remote.ui.RemoteViewModel
 import com.example.remote.ui.YvTvRemoteApp
+import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.YvTvRemoteTheme
 import com.example.ui.theme.isThemeDark
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -26,7 +28,16 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    enableEdgeToEdge()
+    val initialMode = remoteViewModel.uiState.value.uiPreferences.themeMode
+    val initialIsDark =
+      when (initialMode) {
+        AppThemeMode.DARK -> true
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.SYSTEM ->
+          (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+      }
+    applyEdgeToEdgeBarStyle(initialIsDark)
     dispatchShareIntentIfPresent(intent)
     setContent {
       val initialThemeSelection =
@@ -44,18 +55,13 @@ class MainActivity : ComponentActivity() {
         themeSelectionFlow.collectAsStateWithLifecycle(initialValue = initialThemeSelection)
       val (themeMode, accentTheme) = themeSelection
       val useDark = isThemeDark(themeMode)
+      val appliedDarkTracker = remember { arrayOf(initialIsDark) }
 
       LaunchedEffect(useDark) {
-        val barStyle =
-          if (useDark) {
-            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-          } else {
-            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-          }
-        enableEdgeToEdge(
-          statusBarStyle = barStyle,
-          navigationBarStyle = barStyle,
-        )
+        if (appliedDarkTracker[0] != useDark) {
+          appliedDarkTracker[0] = useDark
+          applyEdgeToEdgeBarStyle(useDark)
+        }
       }
 
       YvTvRemoteTheme(
@@ -69,6 +75,21 @@ class MainActivity : ComponentActivity() {
       if (!isFinishing && !isDestroyed) {
         runCatching { AdMobController.initialize(this@MainActivity) }
       }
+    }
+  }
+
+  private fun applyEdgeToEdgeBarStyle(useDark: Boolean) {
+    val barStyle =
+      if (useDark) {
+        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+      } else {
+        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+      }
+    runCatching {
+      enableEdgeToEdge(
+        statusBarStyle = barStyle,
+        navigationBarStyle = barStyle,
+      )
     }
   }
 
@@ -91,11 +112,13 @@ class MainActivity : ComponentActivity() {
   }
 
   private fun dispatchShareIntentIfPresent(intent: Intent?) {
-    if (intent?.action != Intent.ACTION_SEND) return
-    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
-    if (sharedText.isNotEmpty()) {
-      remoteViewModel.handleIncomingShareText(sharedText)
-      intent.removeExtra(Intent.EXTRA_TEXT)
+    runCatching {
+      if (intent?.action != Intent.ACTION_SEND) return
+      val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+      if (sharedText.isNotEmpty()) {
+        remoteViewModel.handleIncomingShareText(sharedText)
+        intent.removeExtra(Intent.EXTRA_TEXT)
+      }
     }
   }
 }

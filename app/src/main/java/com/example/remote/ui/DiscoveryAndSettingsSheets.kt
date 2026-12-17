@@ -144,13 +144,21 @@ fun ConnectionHubView(
   onOpenLegalTopic: (LegalHelpTopic) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
+  val distinctProfiles =
+    remember(uiState.profiles) {
+      uiState.profiles.distinctBy { it.id }
+    }
   val activeProfileTvs =
     remember(uiState.savedConnections, uiState.activeProfileId) {
-      uiState.savedConnections.filter { it.profileId == uiState.activeProfileId }
+      uiState.savedConnections
+        .filter { it.profileId == uiState.activeProfileId }
+        .distinctBy { it.id }
     }
   val otherProfileTvs =
     remember(uiState.savedConnections, uiState.activeProfileId) {
-      uiState.savedConnections.filter { it.profileId != uiState.activeProfileId }
+      uiState.savedConnections
+        .filter { it.profileId != uiState.activeProfileId }
+        .distinctBy { it.id }
     }
 
   BoxWithConstraints(
@@ -364,7 +372,7 @@ fun ConnectionHubView(
           }
 
           LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(uiState.profiles, key = { it.id }) { profile ->
+            items(distinctProfiles, key = { it.id }) { profile ->
               val selected = profile.id == uiState.activeProfileId
               FilterChip(
                 selected = selected,
@@ -528,11 +536,13 @@ fun ConnectionHubView(
       }
 
       val unsavedDiscoveredTvs =
-        uiState.discoveredTvs.filterNot { tv ->
-          uiState.savedConnections.any { saved ->
-            saved.ipAddress == tv.ipAddress || saved.deviceName.equals(tv.displayName, ignoreCase = true)
+        uiState.discoveredTvs
+          .filterNot { tv ->
+            uiState.savedConnections.any { saved ->
+              saved.ipAddress == tv.ipAddress || saved.deviceName.equals(tv.displayName, ignoreCase = true)
+            }
           }
-        }
+          .distinctBy { "${it.ipAddress}_${it.serviceName}" }
       if (unsavedDiscoveredTvs.isEmpty()) {
         if (!hasWifiScanPermission) {
           item {

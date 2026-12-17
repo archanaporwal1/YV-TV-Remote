@@ -16,6 +16,7 @@ import com.google.android.gms.ads.rewardedinterstitial.RewardedInterstitialAd
 import com.google.android.gms.ads.rewardedinterstitial.RewardedInterstitialAdLoadCallback
 import com.google.android.ump.ConsentRequestParameters
 import com.google.android.ump.UserMessagingPlatform
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 
 object AdMobConfig {
@@ -117,7 +119,12 @@ object AdMobController {
 
   private val sdkInitStarted = AtomicBoolean(false)
   private val sdkInitialized = AtomicBoolean(false)
-  private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+  private val mainScopeHandler =
+    CoroutineExceptionHandler { _, throwable ->
+      if (throwable is VirtualMachineError) throw throwable
+      Log.w(TAG, "Recovered from async AdMob coroutine error", throwable)
+    }
+  private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main + mainScopeHandler)
 
   private var rewardedInterstitialAd: RewardedInterstitialAd? = null
   @Volatile private var frequencyLimiter: AdFrequencyLimiter? = null
@@ -158,6 +165,7 @@ object AdMobController {
     }
     runCatching {
       val appContext = activity.applicationContext ?: activity
+      val activityRef = WeakReference(activity)
       getOrCreateLimiter(appContext)
 
       if (sdkInitialized.get()) {
@@ -190,21 +198,35 @@ object AdMobController {
             activity,
             consentParams,
             {
-              val canServeNow = runCatching { consentInfo.canRequestAds() }.getOrDefault(true)
-              if (activity.isFinishing || activity.isDestroyed) {
-                _canShowAds.value = canServeNow
-                if (canServeNow) {
-                  initializeMobileAdsSdk(appContext)
-                } else {
-                  _isSdkReady.value = true
-                }
-                return@requestConsentInfoUpdate
-              }
               runCatching {
-                UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) { loadError ->
-                  if (loadError != null) {
-                    Log.w(TAG, "Consent form notice: ${loadError.message}")
+                val canServeNow = runCatching { consentInfo.canRequestAds() }.getOrDefault(true)
+                val currentActivity = activityRef.get()
+                if (currentActivity == null || currentActivity.isFinishing || currentActivity.isDestroyed) {
+                  _canShowAds.value = canServeNow
+                  if (canServeNow) {
+                    initializeMobileAdsSdk(appContext)
+                  } else {
+                    _isSdkReady.value = true
                   }
+                  return@runCatching
+                }
+                runCatching {
+                  UserMessagingPlatform.loadAndShowConsentFormIfRequired(currentActivity) { loadError ->
+                    runCatching {
+                      if (loadError != null) {
+                        Log.w(TAG, "Consent form notice: ${loadError.message}")
+                      }
+                      val allowed = runCatching { consentInfo.canRequestAds() }.getOrDefault(true)
+                      _canShowAds.value = allowed
+                      if (allowed) {
+                        initializeMobileAdsSdk(appContext)
+                      } else {
+                        _isSdkReady.value = true
+                      }
+                    }
+                  }
+                }.onFailure { err ->
+                  Log.w(TAG, "Consent form skipped due to UI error: ${err.message}")
                   val allowed = runCatching { consentInfo.canRequestAds() }.getOrDefault(true)
                   _canShowAds.value = allowed
                   if (allowed) {
@@ -213,21 +235,14 @@ object AdMobController {
                     _isSdkReady.value = true
                   }
                 }
-              }.onFailure { err ->
-                Log.w(TAG, "Consent form skipped due to UI error: ${err.message}")
-                val allowed = runCatching { consentInfo.canRequestAds() }.getOrDefault(true)
-                _canShowAds.value = allowed
-                if (allowed) {
-                  initializeMobileAdsSdk(appContext)
-                } else {
-                  _isSdkReady.value = true
-                }
               }
             },
             { requestError ->
-              Log.w(TAG, "Consent info update skipped: ${requestError.message}")
-              if (runCatching { consentInfo.canRequestAds() }.getOrDefault(true) || !sdkInitialized.get()) {
-                initializeMobileAdsSdk(appContext)
+              runCatching {
+                Log.w(TAG, "Consent info update skipped: ${requestError.message}")
+                if (runCatching { consentInfo.canRequestAds() }.getOrDefault(true) || !sdkInitialized.get()) {
+                  initializeMobileAdsSdk(appContext)
+                }
               }
             },
           )
@@ -264,12 +279,14 @@ object AdMobController {
         }
       runCatching {
         MobileAds.initialize(appContext) {
-          safetyJob.cancel()
-          sdkInitialized.set(true)
-          _adsInitFailed.value = false
-          _isSdkReady.value = true
-          mainScope.launch {
-            preloadRewardedInterstitial(appContext)
+          runCatching {
+            safetyJob.cancel()
+            sdkInitialized.set(true)
+            _adsInitFailed.value = false
+            _isSdkReady.value = true
+            mainScope.launch {
+              preloadRewardedInterstitial(appContext)
+            }
           }
         }
       }.onFailure { err ->
@@ -302,16 +319,20 @@ object AdMobController {
           AdRequest.Builder().build(),
           object : RewardedInterstitialAdLoadCallback() {
             override fun onAdLoaded(ad: RewardedInterstitialAd) {
-              rewardedInterstitialAd = ad
-              _isRewardedAdReady.value = true
-              _isRewardedAdLoading.value = false
+              runCatching {
+                rewardedInterstitialAd = ad
+                _isRewardedAdReady.value = true
+                _isRewardedAdLoading.value = false
+              }
             }
 
             override fun onAdFailedToLoad(adError: LoadAdError) {
-              Log.w(TAG, "Rewarded interstitial failed to load: ${adError.message}")
-              rewardedInterstitialAd = null
-              _isRewardedAdReady.value = false
-              _isRewardedAdLoading.value = false
+              runCatching {
+                Log.w(TAG, "Rewarded interstitial failed to load: ${adError.message}")
+                rewardedInterstitialAd = null
+                _isRewardedAdReady.value = false
+                _isRewardedAdLoading.value = false
+              }
             }
           },
         )
@@ -334,9 +355,10 @@ object AdMobController {
     if (activity.isFinishing || activity.isDestroyed) {
       return false
     }
-    val limiter = getOrCreateLimiter(activity)
+    val appContext = activity.applicationContext ?: activity
+    val limiter = getOrCreateLimiter(appContext)
     if (!limiter.recordTransitionAndCheckEligible(nowMs)) {
-      preloadRewardedInterstitial(activity)
+      preloadRewardedInterstitial(appContext)
       return false
     }
     if (isTestHarness() || !_canShowAds.value || _adsInitFailed.value) {
@@ -345,29 +367,33 @@ object AdMobController {
 
     val ad = rewardedInterstitialAd
     if (ad == null) {
-      preloadRewardedInterstitial(activity)
+      preloadRewardedInterstitial(appContext)
       return false
     }
 
     ad.fullScreenContentCallback =
       object : FullScreenContentCallback() {
         override fun onAdShowedFullScreenContent() {
-          limiter.markAdShown(System.currentTimeMillis())
+          runCatching { limiter.markAdShown(System.currentTimeMillis()) }
         }
 
         override fun onAdDismissedFullScreenContent() {
-          rewardedInterstitialAd = null
-          _isRewardedAdReady.value = false
-          preloadRewardedInterstitial(activity)
-          onAdCompletedOrSkipped()
+          runCatching {
+            rewardedInterstitialAd = null
+            _isRewardedAdReady.value = false
+            preloadRewardedInterstitial(appContext)
+            onAdCompletedOrSkipped()
+          }
         }
 
         override fun onAdFailedToShowFullScreenContent(adError: AdError) {
-          Log.w(TAG, "Rewarded interstitial failed to show: ${adError.message}")
-          rewardedInterstitialAd = null
-          _isRewardedAdReady.value = false
-          preloadRewardedInterstitial(activity)
-          onAdCompletedOrSkipped()
+          runCatching {
+            Log.w(TAG, "Rewarded interstitial failed to show: ${adError.message}")
+            rewardedInterstitialAd = null
+            _isRewardedAdReady.value = false
+            preloadRewardedInterstitial(appContext)
+            onAdCompletedOrSkipped()
+          }
         }
       }
 
@@ -381,7 +407,7 @@ object AdMobController {
       }
     if (showResult.isFailure) {
       Log.w(TAG, "Rewarded interstitial threw on show: ${showResult.exceptionOrNull()?.message}")
-      onAdCompletedOrSkipped()
+      runCatching { onAdCompletedOrSkipped() }
       return false
     }
     return true

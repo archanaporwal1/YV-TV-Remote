@@ -483,6 +483,26 @@ class AdMobIntegrationTest {
   }
 
   @Test
+  fun createAnchoredBannerAdViewSafeDeferredLoadConfiguresLayoutParamsWithoutCallingLoadAd() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    var failed = false
+    val adView =
+      createAnchoredBannerAdViewSafe(
+        context = app,
+        adUnitId = AdMobConfig.TEST_BANNER_AD_UNIT_ID,
+        adSize = AdSize.BANNER,
+        onAdLoadedCallback = {},
+        onAdFailedCallback = { failed = true },
+        autoLoad = false,
+      )
+
+    assertFalse(failed)
+    assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT, adView?.layoutParams?.width)
+    assertEquals(AdMobConfig.TEST_BANNER_AD_UNIT_ID, adView?.adUnitId)
+    adView?.destroy()
+  }
+
+  @Test
   fun adMobControllerSafelyHandlesInitializeAndTransitionOnFinishingActivity() {
     val controller = Robolectric.buildActivity(MainActivity::class.java).create()
     val activity = controller.get()

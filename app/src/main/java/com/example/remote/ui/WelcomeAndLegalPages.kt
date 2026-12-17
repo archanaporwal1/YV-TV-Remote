@@ -171,21 +171,24 @@ fun WelcomeLandingScreen(
         )
         .testTag("welcome_screen"),
   ) {
-    val compactHeight = maxHeight < 630.dp
+    val containerMinHeight = maxHeight
+    val compactHeight = containerMinHeight < 630.dp
     val horizPad = if (maxWidth < 345.dp) 16.dp else 24.dp
 
-    Column(
-      modifier =
-        Modifier
-          .fillMaxSize()
-          .verticalScroll(rememberScrollState())
-          .heightIn(min = maxHeight)
-          .widthIn(max = 520.dp)
-          .align(Alignment.Center)
-          .padding(horizontal = horizPad, vertical = if (compactHeight) 14.dp else 24.dp),
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.SpaceBetween,
+    Box(
+      modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+      contentAlignment = Alignment.Center,
     ) {
+      Column(
+        modifier =
+          Modifier
+            .widthIn(max = 520.dp)
+            .fillMaxWidth()
+            .heightIn(min = containerMinHeight)
+            .padding(horizontal = horizPad, vertical = if (compactHeight) 14.dp else 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
+      ) {
       // Top quick theme switch + brand badge
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -417,6 +420,7 @@ fun WelcomeLandingScreen(
             Text("Terms", maxLines = 1, softWrap = false)
           }
         }
+      }
       }
     }
   }

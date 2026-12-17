@@ -1,5 +1,6 @@
 package com.example.remote.ads
 
+import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -19,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -33,6 +35,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
@@ -40,6 +43,34 @@ import com.google.android.gms.ads.AdView
 import com.google.android.gms.ads.LoadAdError
 
 val LocalAdMobTestPlaceholderHeight = compositionLocalOf { 0.dp }
+
+internal fun createAnchoredBannerAdViewSafe(
+  context: Context,
+  adUnitId: String,
+  adSize: AdSize,
+  onAdLoadedCallback: () -> Unit,
+  onAdFailedCallback: () -> Unit,
+  adViewFactory: (Context) -> AdView = { AdView(it) },
+): AdView? =
+  runCatching {
+    adViewFactory(context).apply {
+      this.adUnitId = adUnitId
+      setAdSize(adSize)
+      adListener =
+        object : AdListener() {
+          override fun onAdLoaded() {
+            onAdLoadedCallback()
+          }
+
+          override fun onAdFailedToLoad(error: LoadAdError) {
+            onAdFailedCallback()
+          }
+        }
+      loadAd(AdRequest.Builder().build())
+    }
+  }.onFailure {
+    onAdFailedCallback()
+  }.getOrNull()
 
 @Composable
 fun AdMobAnchoredBanner(
@@ -76,9 +107,14 @@ fun AdMobAnchoredBanner(
   }
 
   val context = LocalContext.current
+  val hostContext = remember(context) { context.findActivity() ?: context }
   val lifecycleOwner = LocalLifecycleOwner.current
+  val isSdkReady by AdMobController.isSdkReady.collectAsStateWithLifecycle()
+  val adsInitFailed by AdMobController.adsInitFailed.collectAsStateWithLifecycle()
+  val canShowAds by AdMobController.canShowAds.collectAsStateWithLifecycle()
   var isAdLoaded by remember { mutableStateOf(false) }
-  var hasLoadFailed by remember { mutableStateOf(false) }
+  var hasLoadFailed by remember(adUnitId) { mutableStateOf(false) }
+  val shouldCollapse = hasLoadFailed || adsInitFailed || !canShowAds
 
   Surface(
     color = MaterialTheme.colorScheme.surface,
@@ -89,7 +125,7 @@ fun AdMobAnchoredBanner(
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
       AnimatedVisibility(
-        visible = !hasLoadFailed,
+        visible = !shouldCollapse,
         enter = fadeIn() + expandVertically(),
         exit = fadeOut() + shrinkVertically(),
       ) {
@@ -100,47 +136,55 @@ fun AdMobAnchoredBanner(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center,
       ) {
-        val adWidthDp = maxWidth.value.toInt().coerceIn(320, 728)
+        val finiteMaxWidthDp =
+          if (maxWidth.value.isFinite() && maxWidth.value > 0f) maxWidth.value.toInt() else 320
+        val adWidthDp = finiteMaxWidthDp.coerceIn(320, 728)
         val adSize =
-          remember(context, adWidthDp) {
-            AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, adWidthDp)
+          remember(hostContext, adWidthDp) {
+            runCatching {
+              AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(hostContext, adWidthDp)
+            }.getOrNull()?.takeIf { it.width > 0 && it.height > 0 } ?: AdSize.BANNER
           }
         val reservedBannerHeight =
-          if (hasLoadFailed) 0.dp else adSize.height.coerceAtLeast(50).dp
+          if (shouldCollapse) 0.dp else adSize.height.coerceAtLeast(50).dp
 
         val adView =
-          remember(adUnitId, adWidthDp) {
-            AdView(context).apply {
-              this.adUnitId = adUnitId
-              setAdSize(adSize)
-              adListener =
-                object : AdListener() {
-                  override fun onAdLoaded() {
-                    isAdLoaded = true
-                    hasLoadFailed = false
-                  }
-
-                  override fun onAdFailedToLoad(error: LoadAdError) {
-                    isAdLoaded = false
-                    hasLoadFailed = true
-                  }
-                }
-              loadAd(AdRequest.Builder().build())
+          remember(hostContext, adUnitId, adWidthDp, isSdkReady, adsInitFailed, canShowAds) {
+            if (!isSdkReady || adsInitFailed || !canShowAds) {
+              null
+            } else {
+              createAnchoredBannerAdViewSafe(
+                context = hostContext,
+                adUnitId = adUnitId,
+                adSize = adSize,
+                onAdLoadedCallback = {
+                  isAdLoaded = true
+                  hasLoadFailed = false
+                },
+                onAdFailedCallback = {
+                  isAdLoaded = false
+                  hasLoadFailed = true
+                },
+              )
             }
           }
 
         DisposableEffect(lifecycleOwner, adView) {
-          val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-              Lifecycle.Event.ON_RESUME -> runCatching { adView.resume() }
-              Lifecycle.Event.ON_PAUSE -> runCatching { adView.pause() }
-              else -> Unit
+          if (adView == null) {
+            onDispose {}
+          } else {
+            val observer = LifecycleEventObserver { _, event ->
+              when (event) {
+                Lifecycle.Event.ON_RESUME -> runCatching { adView.resume() }
+                Lifecycle.Event.ON_PAUSE -> runCatching { adView.pause() }
+                else -> Unit
+              }
             }
-          }
-          lifecycleOwner.lifecycle.addObserver(observer)
-          onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            runCatching { adView.destroy() }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+              lifecycleOwner.lifecycle.removeObserver(observer)
+              runCatching { adView.destroy() }
+            }
           }
         }
 
@@ -149,7 +193,7 @@ fun AdMobAnchoredBanner(
             Modifier
               .fillMaxWidth()
               .then(
-                if (hasLoadFailed) {
+                if (shouldCollapse) {
                   Modifier.height(0.dp)
                 } else {
                   Modifier.heightIn(min = reservedBannerHeight).padding(vertical = 2.dp)
@@ -157,10 +201,14 @@ fun AdMobAnchoredBanner(
               ),
           contentAlignment = Alignment.Center,
         ) {
-          AndroidView(
-            factory = { adView },
-            modifier = Modifier.fillMaxWidth(),
-          )
+          if (adView != null && !shouldCollapse) {
+            key(adView) {
+              AndroidView(
+                factory = { adView },
+                modifier = Modifier.fillMaxWidth(),
+              )
+            }
+          }
         }
       }
     }

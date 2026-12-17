@@ -18,7 +18,10 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.remote.ads.AdFrequencyLimiter
 import com.example.remote.ads.AdMobAnchoredBanner
 import com.example.remote.ads.AdMobConfig
+import com.example.remote.ads.AdMobController
 import com.example.remote.ads.LocalAdMobTestPlaceholderHeight
+import com.example.remote.ads.createAnchoredBannerAdViewSafe
+import com.google.android.gms.ads.AdSize
 import com.example.remote.data.RemotePreferencesStore
 import com.example.remote.data.RemoteUiPreferences
 import com.example.remote.ui.ConnectionHubView
@@ -42,10 +45,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
@@ -454,5 +459,75 @@ class AdMobIntegrationTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("admob_banner_container").assertIsDisplayed()
     composeTestRule.onNodeWithTag("admob_banner_slot").assertIsDisplayed()
+  }
+
+  @Test
+  fun createAnchoredBannerAdViewSafeHandlesAdViewConstructionFailureWithoutCrash() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    var loaded = false
+    var failed = false
+
+    val result =
+      createAnchoredBannerAdViewSafe(
+        context = app,
+        adUnitId = AdMobConfig.TEST_BANNER_AD_UNIT_ID,
+        adSize = AdSize.BANNER,
+        onAdLoadedCallback = { loaded = true },
+        onAdFailedCallback = { failed = true },
+        adViewFactory = { throw RuntimeException("Simulated missing WebView package") },
+      )
+
+    assertNull(result)
+    assertFalse(loaded)
+    assertTrue(failed)
+  }
+
+  @Test
+  fun adMobControllerSafelyHandlesInitializeAndTransitionOnFinishingActivity() {
+    val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+    val activity = controller.get()
+
+    AdMobController.initialize(activity)
+    assertTrue(AdMobController.isSdkReady.value)
+    assertFalse(AdMobController.adsInitFailed.value)
+
+    activity.finish()
+    val shown = AdMobController.maybeShowOnNaturalTransition(activity)
+    assertFalse(shown)
+    controller.destroy()
+  }
+
+  @Test
+  @Config(sdk = [36], qualifiers = "w900dp-h1000dp-port")
+  fun welcomeScreenCentersCleanlyOnTabletWithBanner() {
+    composeTestRule.setContent {
+      YvTvRemoteTheme {
+        Column(modifier = Modifier.fillMaxSize()) {
+          Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            WelcomeLandingScreen(
+              connectionStatus = ConnectionStatus.Disconnected,
+              isDarkTheme = false,
+              pauseAutoAdvance = true,
+              onToggleDarkLight = {},
+              onContinue = {},
+              onOpenLegalTopic = {},
+            )
+          }
+          AdMobAnchoredBanner(visible = true, testPlaceholderHeight = 60.dp)
+        }
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    val continueBounds = composeTestRule.onNodeWithTag("welcome_continue_button").getUnclippedBoundsInRoot()
+    val bannerBounds = composeTestRule.onNodeWithTag("admob_banner_container").getUnclippedBoundsInRoot()
+    assertTrue(
+      "Expected tablet CTA width <= 520dp, got ${continueBounds.right - continueBounds.left}",
+      (continueBounds.right - continueBounds.left) <= 521.dp,
+    )
+    assertTrue(
+      "Welcome CTA (${continueBounds.bottom}) overlapped banner (${bannerBounds.top})",
+      continueBounds.bottom <= bannerBounds.top + 1.dp,
+    )
   }
 }

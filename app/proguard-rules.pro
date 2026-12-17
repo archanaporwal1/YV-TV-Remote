@@ -20,3 +20,7 @@
 -dontwarn org.bouncycastle.**
 -dontwarn javax.naming.**
 -dontwarn javax.xml.**
+
+# Keep Google Mobile Ads & UMP reflection callbacks in R8 release builds
+-keep class com.google.android.gms.ads.** { *; }
+-keep class com.google.android.ump.** { *; }

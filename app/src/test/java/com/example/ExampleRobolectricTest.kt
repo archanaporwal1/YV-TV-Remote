@@ -4328,7 +4328,7 @@ class ExampleRobolectricTest {
           receivedLinks.contains("vnd.youtube://dQw4w9WgXcQ")
       }
     )
-    assertTrue(deepLinkLatch.await(2, java.util.concurrent.TimeUnit.SECONDS))
+    assertTrue(deepLinkLatch.count == 0L)
 
     viewModel.disconnect()
     org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()

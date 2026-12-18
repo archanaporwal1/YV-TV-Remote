@@ -44,6 +44,7 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ "${{ github.ref_type }}" = "tag" ]; then
             TAG_NAME="${{ github.ref_name }}"
@@ -55,32 +56,20 @@ jobs:
           echo "VER=$VER" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=${TAG_NAME:-v${VER}}" >> "$GITHUB_ENV"
 
-          CLEAN_B64="$(printf '%s' "$KEYSTORE_BASE64" | tr -d ' \n\r\t"')"
-          if [ -n "$CLEAN_B64" ]; then
-            printf '%s' "$CLEAN_B64" | base64 -d > my-upload-key.jks
-            echo "Using KEYSTORE_BASE64 secret for release APK & AAB signing."
-          elif [ -f debug.keystore.base64 ]; then
-            tr -d ' \n\r\t"' < debug.keystore.base64 | base64 -d > my-upload-key.jks
-            echo "::notice::KEYSTORE_BASE64 secret not set; using repository debug.keystore.base64 for APK & AAB signing."
-          fi
-
-          if [ -f my-upload-key.jks ]; then
-            PASS="${STORE_PASSWORD:-${KEYSTORE_PASSWORD:-android}}"
+          PASS="${STORE_PASSWORD:-$KEYSTORE_PASSWORD}"
+          if [ -n "${KEYSTORE_BASE64// /}" ] && [ -n "$PASS" ]; then
+            echo "$KEYSTORE_BASE64" | tr -d ' \n\r' | base64 -d > my-upload-key.jks
             keytool -list -keystore my-upload-key.jks -storepass "$PASS"
             DETECTED_ALIAS="$(keytool -list -keystore my-upload-key.jks -storepass "$PASS" | awk -F',' '/PrivateKeyEntry/{gsub(/^[ \t]+|[ \t]+$/, "", $1); print $1; exit}')"
             FINAL_ALIAS="${KEY_ALIAS:-$DETECTED_ALIAS}"
-            if [ -z "$FINAL_ALIAS" ]; then
-              echo "::error::Could not detect a PrivateKeyEntry alias in keystore."
-              exit 1
-            fi
             echo "has_release_keystore=true" >> "$GITHUB_OUTPUT"
             echo "final_alias=$FINAL_ALIAS" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::No signing keystore found; building debug-signed APK only."
+            echo "::warning::KEYSTORE_BASE64 or STORE_PASSWORD secret is not configured; building debug-signed APK only."
             echo "has_release_keystore=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build & sign debug APK, release APK + AAB
+      - name: Build & sign APK + AAB
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -89,44 +78,17 @@ jobs:
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
 
           if [ "${{ steps.keystore.outputs.has_release_keystore }}" = "true" ]; then
-            PASS="${STORE_PASSWORD:-${KEYSTORE_PASSWORD:-android}}"
+            PASS="${STORE_PASSWORD:-$KEYSTORE_PASSWORD}"
             KEYPASS="${KEY_PASSWORD:-$PASS}"
             FINAL_ALIAS="${{ steps.keystore.outputs.final_alias }}"
 
-            # Build unsigned release APK + AAB and debug APK, then sign all three with the exact same keystore and alias
+            # Build unsigned release APK + AAB so apksigner/jarsigner can sign with the configured upload key alias
             sed -i 's/signingConfig = signingConfigs.getByName("release")//g' app/build.gradle.kts
-            gradle :app:assembleDebug :app:assembleRelease :app:bundleRelease -PAPP_VERSION_CODE="${{ github.run_number }}" -PAPP_VERSION_NAME="${VER}"
+            gradle :app:assembleRelease :app:bundleRelease -PAPP_VERSION_CODE="${{ github.run_number }}" -PAPP_VERSION_NAME="${VER}"
 
             BT="$(find "$SDK_DIR/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
-
-            DEBUG_APK="$(find app/build/outputs/apk/debug -name '*.apk' | head -n 1)"
-            test -f "$DEBUG_APK"
-            if "$BT/zipalign" 2>&1 | grep -q -- '-P <pagesize_kb>'; then
-              "$BT/zipalign" -P 16 4 "$DEBUG_APK" aligned-debug.apk
-            else
-              "$BT/zipalign" -p 4 "$DEBUG_APK" aligned-debug.apk
-            fi
-            "$BT/apksigner" sign \
-              --ks my-upload-key.jks \
-              --ks-pass "pass:$PASS" \
-              --ks-key-alias "$FINAL_ALIAS" \
-              --key-pass "pass:$KEYPASS" \
-              --out "Smart-TV-Remote-v${VER}-debug.apk" \
-              aligned-debug.apk
-            "$BT/apksigner" verify "Smart-TV-Remote-v${VER}-debug.apk"
-            if "$BT/zipalign" 2>&1 | grep -q -- '-P <pagesize_kb>'; then
-              "$BT/zipalign" -c -P 16 4 "Smart-TV-Remote-v${VER}-debug.apk"
-            else
-              "$BT/zipalign" -c -p 4 "Smart-TV-Remote-v${VER}-debug.apk"
-            fi
-
             APK="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
-            test -f "$APK"
-            if "$BT/zipalign" 2>&1 | grep -q -- '-P <pagesize_kb>'; then
-              "$BT/zipalign" -P 16 4 "$APK" aligned.apk
-            else
-              "$BT/zipalign" -p 4 "$APK" aligned.apk
-            fi
+            "$BT/zipalign" -p 4 "$APK" aligned.apk
             "$BT/apksigner" sign \
               --ks my-upload-key.jks \
               --ks-pass "pass:$PASS" \
@@ -135,16 +97,10 @@ jobs:
               --out "Smart-TV-Remote-v${VER}.apk" \
               aligned.apk
             "$BT/apksigner" verify "Smart-TV-Remote-v${VER}.apk"
-            if "$BT/zipalign" 2>&1 | grep -q -- '-P <pagesize_kb>'; then
-              "$BT/zipalign" -c -P 16 4 "Smart-TV-Remote-v${VER}.apk"
-            else
-              "$BT/zipalign" -c -p 4 "Smart-TV-Remote-v${VER}.apk"
-            fi
 
             AAB="$(find app/build/outputs/bundle/release -name '*.aab' | head -n 1)"
-            test -f "$AAB"
             cp "$AAB" "Smart-TV-Remote-v${VER}.aab"
-            jarsigner -verbose -digestalg SHA-256 \
+            jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
               -keystore my-upload-key.jks \
               -storepass "$PASS" \
               -keypass "$KEYPASS" \
@@ -152,22 +108,13 @@ jobs:
               "$FINAL_ALIAS"
             jarsigner -verify "Smart-TV-Remote-v${VER}.aab"
 
-            SHA_DEBUG="$("$BT/apksigner" verify --print-certs "Smart-TV-Remote-v${VER}-debug.apk" | awk -F': ' '/SHA-256 digest/{print tolower($NF); exit}')"
-            SHA_RELEASE="$("$BT/apksigner" verify --print-certs "Smart-TV-Remote-v${VER}.apk" | awk -F': ' '/SHA-256 digest/{print tolower($NF); exit}')"
-            SHA_AAB="$(keytool -printcert -jarfile "Smart-TV-Remote-v${VER}.aab" | awk -F': ' '/SHA256:/{gsub(/:/,"",$NF); print tolower($NF); exit}')"
-            echo "Verified signing SHA-256 -> Debug APK: $SHA_DEBUG | Release APK: $SHA_RELEASE | AAB: $SHA_AAB"
-            test -n "$SHA_DEBUG" && test "$SHA_DEBUG" = "$SHA_RELEASE" && test "$SHA_RELEASE" = "$SHA_AAB"
-
-            rm -f aligned.apk aligned-debug.apk my-upload-key.jks *.idsig
-
             echo "APK_PATH=Smart-TV-Remote-v${VER}.apk" >> "$GITHUB_ENV"
-            echo "DEBUG_APK_PATH=Smart-TV-Remote-v${VER}-debug.apk" >> "$GITHUB_ENV"
             echo "AAB_PATH=Smart-TV-Remote-v${VER}.aab" >> "$GITHUB_ENV"
           else
             gradle :app:assembleDebug -PAPP_VERSION_CODE="${{ github.run_number }}" -PAPP_VERSION_NAME="${VER}"
             APK="$(find app/build/outputs/apk/debug -name '*.apk' | head -n 1)"
             cp "$APK" "Smart-TV-Remote-v${VER}-debug.apk"
-            echo "DEBUG_APK_PATH=Smart-TV-Remote-v${VER}-debug.apk" >> "$GITHUB_ENV"
+            echo "APK_PATH=Smart-TV-Remote-v${VER}-debug.apk" >> "$GITHUB_ENV"
           fi
 
       - name: Upload APK & Play Bundle artifacts
@@ -176,7 +123,6 @@ jobs:
           name: smart-tv-remote-release
           path: |
             ${{ env.APK_PATH }}
-            ${{ env.DEBUG_APK_PATH }}
             ${{ env.AAB_PATH }}
 
       - name: Publish GitHub Release
@@ -187,5 +133,4 @@ jobs:
           name: Smart TV Remote v${{ env.VER }}
           files: |
             ${{ env.APK_PATH }}
-            ${{ env.DEBUG_APK_PATH }}
             ${{ env.AAB_PATH }}

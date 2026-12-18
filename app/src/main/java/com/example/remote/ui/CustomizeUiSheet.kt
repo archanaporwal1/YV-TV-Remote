@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -65,7 +64,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.remote.ads.AdMobAnchoredBanner
 import com.example.remote.data.PreferredPadMode
 import com.example.remote.data.RemoteUiPreferences
 import com.example.remote.data.TvAppShortcut
@@ -88,7 +86,6 @@ fun CustomizeUiSheet(
   onEditCustomShortcut: (TvAppShortcut) -> Unit,
   onDeleteCustomShortcut: (String) -> Unit,
   onResetDefaults: () -> Unit,
-  showBannerAd: Boolean = true,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val activePreset = uiPrefs.matchingPresetOrNull()
@@ -99,17 +96,11 @@ fun CustomizeUiSheet(
     containerColor = MaterialTheme.colorScheme.surface,
     contentColor = MaterialTheme.colorScheme.onSurface,
   ) {
-    Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-      LazyColumn(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .weight(1f, fill = false)
-            .padding(horizontal = 20.dp)
-            .testTag("customize_ui_list"),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(bottom = 16.dp),
-      ) {
+    LazyColumn(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).testTag("customize_ui_list"),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+      contentPadding = PaddingValues(bottom = 32.dp),
+    ) {
       // Header
       item {
         Row(
@@ -614,7 +605,7 @@ fun CustomizeUiSheet(
             modifier = Modifier.padding(top = 4.dp),
           )
         }
-        items(uiPrefs.customShortcuts.distinctBy { it.id }, key = { "custom_ott_row_${it.id}" }) { custom ->
+        items(uiPrefs.customShortcuts, key = { "custom_ott_row_${it.id}" }) { custom ->
           Surface(
             color = MaterialTheme.colorScheme.surfaceVariant,
             shape = RoundedCornerShape(16.dp),
@@ -686,8 +677,6 @@ fun CustomizeUiSheet(
           Text("Reset UI to Defaults")
         }
       }
-      }
-      AdMobAnchoredBanner(visible = showBannerAd)
     }
   }
 }

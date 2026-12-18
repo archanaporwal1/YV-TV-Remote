@@ -27,17 +27,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
@@ -94,7 +90,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
-import com.example.remote.ads.AdMobAnchoredBanner
 import kotlinx.coroutines.delay
 
 enum class LegalHelpTopic(val label: String) {
@@ -171,24 +166,19 @@ fun WelcomeLandingScreen(
         )
         .testTag("welcome_screen"),
   ) {
-    val containerMinHeight = maxHeight
-    val compactHeight = containerMinHeight < 630.dp
+    val compactHeight = maxHeight < 600.dp
     val horizPad = if (maxWidth < 345.dp) 16.dp else 24.dp
 
-    Box(
-      modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-      contentAlignment = Alignment.Center,
+    Column(
+      modifier =
+        Modifier
+          .fillMaxSize()
+          .widthIn(max = 520.dp)
+          .align(Alignment.Center)
+          .padding(horizontal = horizPad, vertical = if (compactHeight) 14.dp else 24.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.SpaceBetween,
     ) {
-      Column(
-        modifier =
-          Modifier
-            .widthIn(max = 520.dp)
-            .fillMaxWidth()
-            .heightIn(min = containerMinHeight)
-            .padding(horizontal = horizPad, vertical = if (compactHeight) 14.dp else 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween,
-      ) {
       // Top quick theme switch + brand badge
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -421,7 +411,6 @@ fun WelcomeLandingScreen(
           }
         }
       }
-      }
     }
   }
 }
@@ -432,7 +421,6 @@ fun LegalHelpModalSheet(
   initialTopic: LegalHelpTopic,
   onDismiss: () -> Unit,
   onNotifyBanner: (String) -> Unit,
-  showBannerAd: Boolean = true,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var selectedTopic by remember(initialTopic) { mutableStateOf(initialTopic) }
@@ -461,16 +449,10 @@ fun LegalHelpModalSheet(
     containerColor = MaterialTheme.colorScheme.surface,
     contentColor = MaterialTheme.colorScheme.onSurface,
   ) {
-    Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-      Column(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .weight(1f, fill = false)
-            .padding(horizontal = 20.dp)
-            .testTag("legal_help_sheet"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).testTag("legal_help_sheet"),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
       // Header
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -602,12 +584,11 @@ fun LegalHelpModalSheet(
             item {
               PolicyInfoCard(
                 icon = Icons.Rounded.PrivacyTip,
-                title = "Overview — Local TV Control & AdMob Disclosure",
+                title = "Overview — Privacy First, Local Only",
                 body =
-                  "Smart TV Remote is developed by YourView ($BRAND_WEBSITE_HOST). TV discovery, pairing, and remote commands " +
-                    "operate strictly over your local Wi-Fi network without requiring an account. To keep the app free, " +
-                    "Smart TV Remote displays low-frequency Google AdMob banner ads and occasional skippable rewarded interstitial ads, " +
-                    "which may use the Google Advertising ID and consent preferences managed in your device's Ads settings.",
+                  "Smart TV Remote is developed by YourView ($BRAND_WEBSITE_HOST). The app operates strictly over your local " +
+                    "Wi-Fi network to control compatible Android TV and Google TV devices. We do not require an account, " +
+                    "we do not display third-party ads, and we do not collect, sell, or upload analytics or personal browsing history.",
               )
             }
             item {
@@ -711,8 +692,6 @@ fun LegalHelpModalSheet(
           }
         }
       }
-      }
-      AdMobAnchoredBanner(visible = showBannerAd)
     }
   }
 }

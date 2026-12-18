@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -110,7 +109,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.remote.ads.AdMobAnchoredBanner
 import com.example.remote.data.SavedTvConnection
 import com.example.remote.data.UserProfile
 import com.example.remote.discovery.DiscoveredTv
@@ -144,21 +142,13 @@ fun ConnectionHubView(
   onOpenLegalTopic: (LegalHelpTopic) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
-  val distinctProfiles =
-    remember(uiState.profiles) {
-      uiState.profiles.distinctBy { it.id }
-    }
   val activeProfileTvs =
     remember(uiState.savedConnections, uiState.activeProfileId) {
-      uiState.savedConnections
-        .filter { it.profileId == uiState.activeProfileId }
-        .distinctBy { it.id }
+      uiState.savedConnections.filter { it.profileId == uiState.activeProfileId }
     }
   val otherProfileTvs =
     remember(uiState.savedConnections, uiState.activeProfileId) {
-      uiState.savedConnections
-        .filter { it.profileId != uiState.activeProfileId }
-        .distinctBy { it.id }
+      uiState.savedConnections.filter { it.profileId != uiState.activeProfileId }
     }
 
   BoxWithConstraints(
@@ -372,7 +362,7 @@ fun ConnectionHubView(
           }
 
           LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(distinctProfiles, key = { it.id }) { profile ->
+            items(uiState.profiles, key = { it.id }) { profile ->
               val selected = profile.id == uiState.activeProfileId
               FilterChip(
                 selected = selected,
@@ -536,13 +526,11 @@ fun ConnectionHubView(
       }
 
       val unsavedDiscoveredTvs =
-        uiState.discoveredTvs
-          .filterNot { tv ->
-            uiState.savedConnections.any { saved ->
-              saved.ipAddress == tv.ipAddress || saved.deviceName.equals(tv.displayName, ignoreCase = true)
-            }
+        uiState.discoveredTvs.filterNot { tv ->
+          uiState.savedConnections.any { saved ->
+            saved.ipAddress == tv.ipAddress || saved.deviceName.equals(tv.displayName, ignoreCase = true)
           }
-          .distinctBy { "${it.ipAddress}_${it.serviceName}" }
+        }
       if (unsavedDiscoveredTvs.isEmpty()) {
         if (!hasWifiScanPermission) {
           item {
@@ -1493,7 +1481,6 @@ fun SettingsModalSheet(
   onTestFeedback: () -> Unit,
   onToggleAutoReconnect: (Boolean) -> Unit,
   onOpenLegalTopic: (LegalHelpTopic) -> Unit = {},
-  showBannerAd: Boolean = true,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   ModalBottomSheet(
@@ -1502,17 +1489,11 @@ fun SettingsModalSheet(
     containerColor = MaterialTheme.colorScheme.surface,
     contentColor = MaterialTheme.colorScheme.onSurface,
   ) {
-    Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-      LazyColumn(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .weight(1f, fill = false)
-            .padding(horizontal = 20.dp)
-            .testTag("settings_list"),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(bottom = 16.dp),
-      ) {
+    LazyColumn(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).testTag("settings_list"),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+      contentPadding = PaddingValues(bottom = 32.dp),
+    ) {
       item {
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -1767,7 +1748,7 @@ fun SettingsModalSheet(
               color = MaterialTheme.colorScheme.primary,
             )
             Text(
-              text = "Local-only Wi-Fi TV control. Need help, privacy details, or want to report a bug?",
+              text = "Local-only Wi-Fi TV control with zero ads or tracking. Need help or want to report a bug?",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1858,8 +1839,6 @@ fun SettingsModalSheet(
           )
         }
       }
-      }
-      AdMobAnchoredBanner(visible = showBannerAd)
     }
   }
 }

@@ -11,17 +11,14 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -124,36 +121,32 @@ data class PairedTvSslCredential(
  */
 class SslCredentialsDataStore(context: Context) {
 
-  private val storageDir: File =
-    File(context.filesDir, DATASTORE_DIR_NAME).apply { runCatching { mkdirs() } }
+  private val storageDir: File = File(context.filesDir, DATASTORE_DIR_NAME).apply { mkdirs() }
   val dataStoreFile: File = File(storageDir, DATASTORE_FILE_NAME)
   private val cipher = SslCredentialCipher(storageDir)
   private val dataStore: DataStore<Preferences> = getOrCreateDataStore(dataStoreFile)
 
   private val safePreferencesFlow: Flow<Preferences> =
     dataStore.data.catch { throwable ->
-      if (throwable is CancellationException) throw throwable
-      if (throwable is VirtualMachineError) throw throwable
-      emit(emptyPreferences())
+      if (throwable is IOException) {
+        emit(emptyPreferences())
+      } else {
+        throw throwable
+      }
     }
 
   /**
    * Reactive stream of all paired TV SSL credentials stored for this device.
    */
   val pairedCredentialsFlow: Flow<List<PairedTvSslCredential>> =
-    safePreferencesFlow
-      .map { prefs -> decodePairedCredentials(prefs) }
-      .flowOn(Dispatchers.IO)
+    safePreferencesFlow.map { prefs -> decodePairedCredentials(prefs) }
 
-  suspend fun getDeviceIdentity(): StoredDeviceSslIdentity? =
-    withContext(Dispatchers.IO) {
-      runCatching {
-        val prefs = safePreferencesFlow.first()
-        val encryptedPayload = prefs[KEY_DEVICE_IDENTITY] ?: return@runCatching null
-        val decryptedJson = cipher.decryptString(encryptedPayload) ?: return@runCatching null
-        parseDeviceIdentityJson(decryptedJson)
-      }.getOrNull()
-    }
+  suspend fun getDeviceIdentity(): StoredDeviceSslIdentity? {
+    val prefs = safePreferencesFlow.first()
+    val encryptedPayload = prefs[KEY_DEVICE_IDENTITY] ?: return null
+    val decryptedJson = cipher.decryptString(encryptedPayload) ?: return null
+    return parseDeviceIdentityJson(decryptedJson)
+  }
 
   fun getDeviceIdentityBlocking(): StoredDeviceSslIdentity? =
     runBlocking(Dispatchers.IO) { getDeviceIdentity() }
@@ -171,9 +164,7 @@ class SslCredentialsDataStore(context: Context) {
   }
 
   suspend fun getAllPairedCredentials(): List<PairedTvSslCredential> =
-    withContext(Dispatchers.IO) {
-      decodePairedCredentials(safePreferencesFlow.first())
-    }
+    decodePairedCredentials(safePreferencesFlow.first())
 
   suspend fun getPairedCredentialByHost(ipAddress: String): PairedTvSslCredential? {
     val normalized = normalizeHost(ipAddress)
@@ -335,12 +326,11 @@ class SslCredentialsDataStore(context: Context) {
     }
   }
 
-  private fun decodePairedCredentials(prefs: Preferences): List<PairedTvSslCredential> =
-    runCatching {
-      val encryptedPayload = prefs[KEY_PAIRED_TV_CREDENTIALS] ?: return@runCatching emptyList()
-      val decryptedJson = cipher.decryptString(encryptedPayload) ?: return@runCatching emptyList()
-      parsePairedCredentialsJson(decryptedJson)
-    }.getOrDefault(emptyList())
+  private fun decodePairedCredentials(prefs: Preferences): List<PairedTvSslCredential> {
+    val encryptedPayload = prefs[KEY_PAIRED_TV_CREDENTIALS] ?: return emptyList()
+    val decryptedJson = cipher.decryptString(encryptedPayload) ?: return emptyList()
+    return parsePairedCredentialsJson(decryptedJson)
+  }
 
   private fun serializeDeviceIdentityJson(identity: StoredDeviceSslIdentity): String =
     JSONObject()
@@ -428,24 +418,7 @@ class SslCredentialsDataStore(context: Context) {
 
     @Synchronized
     fun encryptString(plaintext: String): String {
-      val plaintextBytes = plaintext.toByteArray(Charsets.UTF_8)
-      return encryptPayloadWithRecovery(
-        plaintextBytes = plaintextBytes,
-        encryptWithKeystore = { bytes ->
-          val key = getAndroidKeystoreKey(createIfMissing = true) ?: return@encryptPayloadWithRecovery null
-          encryptWithKey(VERSION_ANDROID_KEYSTORE, key, bytes)
-        },
-        resetKeystoreAlias = { deleteAndroidKeystoreKey() },
-        encryptWithFallback = { bytes ->
-          val fallbackKey =
-            getLocalFallbackKey(createIfMissing = true)
-              ?: throw IllegalStateException("Unable to initialize SSL credential encryption key.")
-          encryptWithKey(VERSION_LOCAL_FALLBACK_KEY, fallbackKey, bytes)
-        },
-      )
-    }
-
-    private fun encryptWithKey(versionByte: Byte, key: SecretKey, plaintextBytes: ByteArray): String {
+      val (versionByte, key) = resolveMasterKey()
       val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
       val iv: ByteArray
       if (versionByte == VERSION_ANDROID_KEYSTORE) {
@@ -455,7 +428,7 @@ class SslCredentialsDataStore(context: Context) {
         iv = ByteArray(GCM_IV_LENGTH_BYTES).also { secureRandom.nextBytes(it) }
         cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
       }
-      val ciphertext = cipher.doFinal(plaintextBytes)
+      val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
 
       val combined = ByteArray(1 + iv.size + ciphertext.size)
       combined[0] = versionByte
@@ -484,14 +457,15 @@ class SslCredentialsDataStore(context: Context) {
         String(plaintextBytes, Charsets.UTF_8)
       }.getOrNull()
 
-    private fun deleteAndroidKeystoreKey() {
-      runCatching {
-        val ks = KeyStore.getInstance(ANDROID_KEYSTORE_PROVIDER)
-        ks.load(null)
-        if (ks.containsAlias(KEYSTORE_MASTER_ALIAS)) {
-          ks.deleteEntry(KEYSTORE_MASTER_ALIAS)
-        }
+    private fun resolveMasterKey(): Pair<Byte, SecretKey> {
+      val keystoreKey = getAndroidKeystoreKey(createIfMissing = true)
+      if (keystoreKey != null) {
+        return VERSION_ANDROID_KEYSTORE to keystoreKey
       }
+      val fallbackKey =
+        getLocalFallbackKey(createIfMissing = true)
+          ?: throw IllegalStateException("Unable to initialize SSL credential encryption key.")
+      return VERSION_LOCAL_FALLBACK_KEY to fallbackKey
     }
 
     private fun getAndroidKeystoreKey(createIfMissing: Boolean): SecretKey? =
@@ -572,22 +546,5 @@ class SslCredentialsDataStore(context: Context) {
 
     fun normalizeFingerprint(fingerprint: String): String =
       fingerprint.trim().replace(":", "").uppercase()
-
-    internal inline fun encryptPayloadWithRecovery(
-      plaintextBytes: ByteArray,
-      encryptWithKeystore: (ByteArray) -> String?,
-      resetKeystoreAlias: () -> Unit,
-      encryptWithFallback: (ByteArray) -> String,
-    ): String {
-      val primary = runCatching { encryptWithKeystore(plaintextBytes) }.getOrNull()
-      if (!primary.isNullOrEmpty()) return primary
-
-      runCatching { resetKeystoreAlias() }
-      val retry = runCatching { encryptWithKeystore(plaintextBytes) }.getOrNull()
-      if (!retry.isNullOrEmpty()) return retry
-
-      runCatching { resetKeystoreAlias() }
-      return encryptWithFallback(plaintextBytes)
-    }
   }
 }

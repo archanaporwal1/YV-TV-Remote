@@ -104,9 +104,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.proto.remote.RemoteKeyCode
-import com.example.remote.ads.AdMobAnchoredBanner
-import com.example.remote.ads.AdMobController
-import com.example.remote.ads.findActivity
 import com.example.remote.data.OttBrandResolver
 import com.example.remote.data.SavedTvConnection
 import com.example.remote.data.TvAppShortcut
@@ -139,7 +136,13 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
     }
 
   var hasWifiPermission by remember {
-    mutableStateOf(hasWifiScanPermission(context))
+    mutableStateOf(
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        checkPermissionSafe(context, Manifest.permission.NEARBY_WIFI_DEVICES)
+      } else {
+        requiredPermissions.any { checkPermissionSafe(context, it) }
+      }
+    )
   }
 
   val permissionLauncher =
@@ -262,7 +265,6 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
       when (event) {
         Lifecycle.Event.ON_START -> {
           hasMicPermission = checkPermissionSafe(context, Manifest.permission.RECORD_AUDIO)
-          hasWifiPermission = hasWifiScanPermission(context)
           viewModel.onAppForegrounded()
         }
         Lifecycle.Event.ON_STOP -> {
@@ -304,27 +306,6 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
   var showAddOttDialog by remember { mutableStateOf(false) }
   var customOttToEdit by remember { mutableStateOf<TvAppShortcut?>(null) }
   var activeLegalTopic by remember { mutableStateOf<LegalHelpTopic?>(null) }
-  val canShowAds by AdMobController.canShowAds.collectAsStateWithLifecycle()
-
-  LaunchedEffect(viewModel) {
-    viewModel.adTransitionEvents.collect {
-      val state = viewModel.uiState.value
-      val modalBusy =
-        state.showWelcomeScreen ||
-          state.connectionStatus is ConnectionStatus.Pairing ||
-          state.voiceState.showVoiceSheet ||
-          state.showSearchSheet ||
-          state.showSettingsSheet ||
-          state.showCustomizeUiSheet ||
-          state.showOttAppsSheet ||
-          state.showInputSourceSheet
-      if (!modalBusy && AdMobController.canShowAds.value) {
-        context.findActivity()?.let { activity ->
-          AdMobController.maybeShowOnNaturalTransition(activity)
-        }
-      }
-    }
-  }
 
   val isDarkTheme = isThemeDark(uiState.uiPreferences.themeMode)
   val toggleDarkLight: () -> Unit = {
@@ -342,103 +323,89 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
     contentWindowInsets = WindowInsets.safeDrawing,
     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
   ) { innerPadding ->
-    Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-      Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-        AnimatedContent(
-          targetState = uiState.showWelcomeScreen,
-          transitionSpec = {
-            val fadeSpec = tween<Float>(240, easing = FastOutSlowInEasing)
-            fadeIn(fadeSpec) togetherWith fadeOut(fadeSpec)
-          },
-          label = "welcome_gate",
-        ) { showWelcome ->
-          if (showWelcome) {
-            WelcomeLandingScreen(
-              connectionStatus = uiState.connectionStatus,
-              isDarkTheme = isDarkTheme,
-              pauseAutoAdvance = activeLegalTopic != null,
-              onToggleDarkLight = toggleDarkLight,
-              onContinue = { viewModel.dismissWelcomeScreen() },
-              onOpenLegalTopic = { activeLegalTopic = it },
-            )
-          } else {
-            AnimatedContent(
-              targetState = uiState.showConnectionHub,
-              transitionSpec = {
-                val animSpec = tween<androidx.compose.ui.unit.IntOffset>(220, easing = FastOutSlowInEasing)
-                val fadeSpec = tween<Float>(200, easing = FastOutSlowInEasing)
-                if (targetState) {
-                  (slideInHorizontally(animSpec) { -it / 4 } + fadeIn(fadeSpec)) togetherWith
-                    (slideOutHorizontally(animSpec) { it / 4 } + fadeOut(fadeSpec))
-                } else {
-                  (slideInHorizontally(animSpec) { it / 4 } + fadeIn(fadeSpec)) togetherWith
-                    (slideOutHorizontally(animSpec) { -it / 4 } + fadeOut(fadeSpec))
-                }
-              },
-              label = "screen_switch",
-            ) { showHub ->
-              if (showHub) {
-                ConnectionHubView(
-                  uiState = uiState,
-                  hasWifiScanPermission = hasWifiPermission,
-                  onRequestScanPermission = {
-                    runCatching { permissionLauncher.launch(requiredPermissions) }
-                  },
-                  onStartScan = { viewModel.startDiscoveryScan() },
-                  onStopScan = { viewModel.stopDiscoveryScan() },
-                  onOpenManualIp = { showManualIpDialog = true },
-                  onOpenSettings = { viewModel.openSettingsSheet(true) },
-                  onOpenRemote = { viewModel.openRemoteScreen() },
-                  onSelectProfile = { viewModel.selectProfile(it) },
-                  onCreateProfileClick = { showCreateProfileDialog = true },
-                  onRenameProfileClick = { profileToRename = it },
-                  onDeleteProfile = { viewModel.deleteProfile(it.id) },
-                  onConnectSavedTv = { viewModel.connectToSavedTv(it) },
-                  onEditSavedTv = { savedTvToEdit = it },
-                  onDeleteSavedTv = { savedTvToDelete = it },
-                  onConnectDiscoveredTv = { viewModel.connectToDiscoveredTv(it) },
-                  onSaveDiscoveredTv = { discoveredToSave = it },
-                  onRepairConnection = { viewModel.repairCurrentTarget() },
-                  onRetryConnection = { viewModel.retryCurrentTarget() },
-                  isDarkTheme = isDarkTheme,
-                  onToggleDarkLight = toggleDarkLight,
-                  onOpenLegalTopic = { activeLegalTopic = it },
-                )
+    Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+      AnimatedContent(
+        targetState = uiState.showWelcomeScreen,
+        transitionSpec = {
+          val fadeSpec = tween<Float>(240, easing = FastOutSlowInEasing)
+          fadeIn(fadeSpec) togetherWith fadeOut(fadeSpec)
+        },
+        label = "welcome_gate",
+      ) { showWelcome ->
+        if (showWelcome) {
+          WelcomeLandingScreen(
+            connectionStatus = uiState.connectionStatus,
+            isDarkTheme = isDarkTheme,
+            pauseAutoAdvance = activeLegalTopic != null,
+            onToggleDarkLight = toggleDarkLight,
+            onContinue = { viewModel.dismissWelcomeScreen() },
+            onOpenLegalTopic = { activeLegalTopic = it },
+          )
+        } else {
+          AnimatedContent(
+            targetState = uiState.showConnectionHub,
+            transitionSpec = {
+              val animSpec = tween<androidx.compose.ui.unit.IntOffset>(220, easing = FastOutSlowInEasing)
+              val fadeSpec = tween<Float>(200, easing = FastOutSlowInEasing)
+              if (targetState) {
+                (slideInHorizontally(animSpec) { -it / 4 } + fadeIn(fadeSpec)) togetherWith
+                  (slideOutHorizontally(animSpec) { it / 4 } + fadeOut(fadeSpec))
               } else {
-                RemoteControlScreen(
-                  uiState = uiState,
-                  onOpenConnectionHub = { viewModel.openConnectionHub() },
-                  onOpenCustomizeUi = { viewModel.openCustomizeUiSheet(true) },
-                  onOpenSettings = { viewModel.openSettingsSheet(true) },
-                  onOpenOttApps = { viewModel.openOttAppsSheet(true) },
-                  onOpenSearch = { viewModel.openSearchSheet(true) },
-                  onOpenVoiceInput = triggerVoiceInputFlow,
-                  onOpenInputSources = { viewModel.onInputSourcePressed() },
-                  onSwitchInputMode = { viewModel.setInputMode(it) },
-                  onSendKey = { keyCode, cue -> viewModel.sendKey(keyCode, cue) },
-                  onKeyHoldStart = { keyCode, cue -> viewModel.onKeyHoldStart(keyCode, cue) },
-                  onKeyHoldEnd = { keyCode -> viewModel.onKeyHoldEnd(keyCode) },
-                  onLaunchShortcut = { viewModel.launchShortcut(it) },
-                  onRetryConnection = { viewModel.retryCurrentTarget() },
-                  onRepairConnection = { viewModel.repairCurrentTarget() },
-                )
+                (slideInHorizontally(animSpec) { it / 4 } + fadeIn(fadeSpec)) togetherWith
+                  (slideOutHorizontally(animSpec) { -it / 4 } + fadeOut(fadeSpec))
               }
+            },
+            label = "screen_switch",
+          ) { showHub ->
+            if (showHub) {
+              ConnectionHubView(
+                uiState = uiState,
+                hasWifiScanPermission = hasWifiPermission,
+                onRequestScanPermission = {
+                  runCatching { permissionLauncher.launch(requiredPermissions) }
+                },
+                onStartScan = { viewModel.startDiscoveryScan() },
+                onStopScan = { viewModel.stopDiscoveryScan() },
+                onOpenManualIp = { showManualIpDialog = true },
+                onOpenSettings = { viewModel.openSettingsSheet(true) },
+                onOpenRemote = { viewModel.openRemoteScreen() },
+                onSelectProfile = { viewModel.selectProfile(it) },
+                onCreateProfileClick = { showCreateProfileDialog = true },
+                onRenameProfileClick = { profileToRename = it },
+                onDeleteProfile = { viewModel.deleteProfile(it.id) },
+                onConnectSavedTv = { viewModel.connectToSavedTv(it) },
+                onEditSavedTv = { savedTvToEdit = it },
+                onDeleteSavedTv = { savedTvToDelete = it },
+                onConnectDiscoveredTv = { viewModel.connectToDiscoveredTv(it) },
+                onSaveDiscoveredTv = { discoveredToSave = it },
+                onRepairConnection = { viewModel.repairCurrentTarget() },
+                onRetryConnection = { viewModel.retryCurrentTarget() },
+                isDarkTheme = isDarkTheme,
+                onToggleDarkLight = toggleDarkLight,
+                onOpenLegalTopic = { activeLegalTopic = it },
+              )
+            } else {
+              RemoteControlScreen(
+                uiState = uiState,
+                onOpenConnectionHub = { viewModel.openConnectionHub() },
+                onOpenCustomizeUi = { viewModel.openCustomizeUiSheet(true) },
+                onOpenSettings = { viewModel.openSettingsSheet(true) },
+                onOpenOttApps = { viewModel.openOttAppsSheet(true) },
+                onOpenSearch = { viewModel.openSearchSheet(true) },
+                onOpenVoiceInput = triggerVoiceInputFlow,
+                onOpenInputSources = { viewModel.onInputSourcePressed() },
+                onSwitchInputMode = { viewModel.setInputMode(it) },
+                onSendKey = { keyCode, cue -> viewModel.sendKey(keyCode, cue) },
+                onKeyHoldStart = { keyCode, cue -> viewModel.onKeyHoldStart(keyCode, cue) },
+                onKeyHoldEnd = { keyCode -> viewModel.onKeyHoldEnd(keyCode) },
+                onLaunchShortcut = { viewModel.launchShortcut(it) },
+                onRetryConnection = { viewModel.retryCurrentTarget() },
+                onRepairConnection = { viewModel.repairCurrentTarget() },
+              )
             }
           }
         }
       }
-
-      val hasModalBannerSheetOpen =
-        uiState.showSettingsSheet ||
-          uiState.showCustomizeUiSheet ||
-          uiState.showOttAppsSheet ||
-          uiState.showSearchSheet ||
-          uiState.voiceState.showVoiceSheet ||
-          uiState.showInputSourceSheet ||
-          activeLegalTopic != null
-      AdMobAnchoredBanner(
-        visible = canShowAds && !hasModalBannerSheetOpen,
-      )
     }
   }
 
@@ -543,7 +510,6 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
       onTestFeedback = { viewModel.previewFeedback() },
       onToggleAutoReconnect = { viewModel.updateAutoReconnect(it) },
       onOpenLegalTopic = { activeLegalTopic = it },
-      showBannerAd = canShowAds,
     )
   }
 
@@ -561,7 +527,6 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
       onEditCustomShortcut = { customOttToEdit = it },
       onDeleteCustomShortcut = { viewModel.deleteCustomOttShortcut(it) },
       onResetDefaults = { viewModel.resetUiPreferences() },
-      showBannerAd = canShowAds,
     )
   }
 
@@ -620,7 +585,6 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
       onLaunchShortcut = { viewModel.launchShortcut(it) },
       onAddOttApp = { showAddOttDialog = true },
       onDismiss = { viewModel.openOttAppsSheet(false) },
-      showBannerAd = canShowAds,
     )
   }
 
@@ -672,7 +636,6 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
       onSearchInTargetApp = { targetId -> viewModel.searchInQuickTvApp(targetId) },
       onSendTunnelKey = { keyCode -> viewModel.sendSearchTunnelKey(keyCode) },
       onDismiss = { viewModel.openSearchSheet(false) },
-      showBannerAd = canShowAds,
     )
   }
 
@@ -712,7 +675,6 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
       },
       availableShortcuts = uiState.uiPreferences.enabledShortcuts(),
       verifiedOnTvIds = uiState.verifiedOnTvShortcutIds,
-      showBannerAd = canShowAds,
     )
   }
 
@@ -720,7 +682,6 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
     TvInputSourceSheet(
       onSendKey = { keyCode, cue -> viewModel.sendKey(keyCode, cue) },
       onDismiss = { viewModel.openInputSourceSheet(false) },
-      showBannerAd = canShowAds,
     )
   }
 
@@ -729,18 +690,9 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
       initialTopic = topic,
       onDismiss = { activeLegalTopic = null },
       onNotifyBanner = { viewModel.showBannerMessage(it) },
-      showBannerAd = canShowAds,
     )
   }
 }
-
-private fun hasWifiScanPermission(context: Context): Boolean =
-  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-    checkPermissionSafe(context, Manifest.permission.NEARBY_WIFI_DEVICES)
-  } else {
-    checkPermissionSafe(context, Manifest.permission.ACCESS_FINE_LOCATION) ||
-      checkPermissionSafe(context, Manifest.permission.ACCESS_COARSE_LOCATION)
-  }
 
 private fun checkPermissionSafe(context: Context, permission: String): Boolean =
   runCatching {
@@ -1549,7 +1501,6 @@ private fun OttAppsDrawerSheet(
   onLaunchShortcut: (TvAppShortcut) -> Unit,
   onAddOttApp: () -> Unit,
   onDismiss: () -> Unit,
-  showBannerAd: Boolean = true,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -1560,69 +1511,64 @@ private fun OttAppsDrawerSheet(
     contentColor = MaterialTheme.colorScheme.onSurface,
   ) {
     Column(
-      modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
+      modifier =
+        Modifier
+          .fillMaxWidth()
+          .navigationBarsPadding()
+          .verticalScroll(rememberScrollState())
+          .padding(horizontal = 20.dp)
+          .padding(bottom = 28.dp)
+          .testTag("ott_apps_sheet"),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-      Column(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .weight(1f, fill = false)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 16.dp)
-            .testTag("ott_apps_sheet"),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Row(
-          modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          modifier = Modifier.weight(1f),
         ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.weight(1f),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Apps,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary,
+          Icon(
+            imageVector = Icons.Rounded.Apps,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+          )
+          Column {
+            Text(
+              text = "OTT Apps",
+              style = MaterialTheme.typography.headlineSmall,
+              fontWeight = FontWeight.Bold,
             )
-            Column {
-              Text(
-                text = "OTT Apps",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-              )
-              Text(
-                text = "Tap any app to launch directly on your TV",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-          }
-          IconButton(
-            onClick = onDismiss,
-            modifier = Modifier.size(48.dp).testTag("ott_apps_close_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Close,
-              contentDescription = "Close OTT Apps",
+            Text(
+              text = "Tap any app to launch directly on your TV",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
         }
-
-        StreamingShortcutsGrid(
-          onLaunchShortcut = onLaunchShortcut,
-          shortcuts = shortcuts,
-          columns = columns,
-          compact = compact,
-          verifiedOnTvIds = verifiedOnTvIds,
-          onOpenCustomize = null,
-          onAddOttApp = onAddOttApp,
-        )
+        IconButton(
+          onClick = onDismiss,
+          modifier = Modifier.size(48.dp).testTag("ott_apps_close_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Close,
+            contentDescription = "Close OTT Apps",
+          )
+        }
       }
-      AdMobAnchoredBanner(visible = showBannerAd)
+
+      StreamingShortcutsGrid(
+        onLaunchShortcut = onLaunchShortcut,
+        shortcuts = shortcuts,
+        columns = columns,
+        compact = compact,
+        verifiedOnTvIds = verifiedOnTvIds,
+        onOpenCustomize = null,
+        onAddOttApp = onAddOttApp,
+      )
     }
   }
 }

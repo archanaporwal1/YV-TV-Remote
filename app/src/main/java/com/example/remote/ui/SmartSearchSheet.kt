@@ -17,11 +17,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Close
@@ -65,7 +63,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.proto.remote.RemoteKeyCode
-import com.example.remote.ads.AdMobAnchoredBanner
 
 data class QuickTvSearchTarget(
   val id: String,
@@ -95,7 +92,6 @@ fun SmartSearchSheet(
   },
   onSendTunnelKey: (RemoteKeyCode) -> Unit = {},
   onDismiss: () -> Unit,
-  showBannerAd: Boolean = true,
 ) {
   val context = LocalContext.current
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -132,17 +128,10 @@ fun SmartSearchSheet(
           .fillMaxWidth()
           .navigationBarsPadding()
           .imePadding()
+          .padding(start = 20.dp, end = 20.dp, bottom = 22.dp)
           .testTag("tv_search_sheet"),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Column(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .weight(1f, fill = false)
-            .verticalScroll(rememberScrollState())
-            .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -342,7 +331,7 @@ fun SmartSearchSheet(
               Text("Global Search", maxLines = 1, softWrap = false)
             }
           }
-          items(quickSearchTargets.distinctBy { it.id }, key = { it.id }) { target ->
+          items(quickSearchTargets, key = { it.id }) { target ->
             val tag =
               if (target.id == "youtube") "tv_search_youtube_button"
               else "tv_search_target_${target.id}"
@@ -367,8 +356,6 @@ fun SmartSearchSheet(
           }
         }
       }
-      }
-      AdMobAnchoredBanner(visible = showBannerAd)
     }
   }
 }

@@ -8,7 +8,6 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import com.example.remote.data.AppSettings
-import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,12 +34,7 @@ enum class FeedbackCue {
 class FeedbackManager(context: Context) {
 
   private val appContext = context.applicationContext ?: context
-  private val ioExceptionHandler =
-    CoroutineExceptionHandler { _, throwable ->
-      if (throwable is VirtualMachineError) throw throwable
-    }
-  private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + ioExceptionHandler)
-  private val soundPoolLock = Any()
+  private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val isReleased = AtomicBoolean(false)
 
   private val vibrator: Vibrator? =
@@ -99,10 +93,7 @@ class FeedbackManager(context: Context) {
         runCatching {
           val file = File(soundDir, "${cue.name.lowercase()}.wav")
           file.writeBytes(wavBytes)
-          val id =
-            synchronized(soundPoolLock) {
-              if (isReleased.get()) 0 else pool.load(file.absolutePath, 1)
-            }
+          val id = pool.load(file.absolutePath, 1)
           if (id > 0) {
             soundIds[cue] = id
           }
@@ -121,13 +112,7 @@ class FeedbackManager(context: Context) {
       val id = soundIds[cue]
       if (id != null && id > 0) {
         val vol = settings.soundVolume.coerceIn(0f, 1f)
-        runCatching {
-          synchronized(soundPoolLock) {
-            if (!isReleased.get()) {
-              pool.play(id, vol, vol, 1, 0, 1.0f)
-            }
-          }
-        }
+        runCatching { pool.play(id, vol, vol, 1, 0, 1.0f) }
       }
     }
   }
@@ -163,14 +148,9 @@ class FeedbackManager(context: Context) {
   }
 
   fun release() {
-    if (!isReleased.compareAndSet(false, true)) return
+    isReleased.set(true)
     runCatching { ioScope.cancel() }
-    runCatching {
-      synchronized(soundPoolLock) {
-        soundIds.clear()
-        soundPool?.release()
-      }
-    }
+    runCatching { soundPool?.release() }
   }
 
   private fun generateToneWav(

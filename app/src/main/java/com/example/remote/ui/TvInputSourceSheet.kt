@@ -48,7 +48,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.proto.remote.RemoteKeyCode
-import com.example.remote.ads.AdMobAnchoredBanner
 import com.example.remote.feedback.FeedbackCue
 
 private data class TvInputOption(
@@ -63,7 +62,6 @@ private data class TvInputOption(
 fun TvInputSourceSheet(
   onSendKey: (RemoteKeyCode, FeedbackCue) -> Unit,
   onDismiss: () -> Unit,
-  showBannerAd: Boolean = true,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   val hdmiOptions =
@@ -94,17 +92,16 @@ fun TvInputSourceSheet(
     containerColor = MaterialTheme.colorScheme.surface,
     modifier = Modifier.testTag("tv_input_source_sheet"),
   ) {
-    Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-      Column(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .weight(1f, fill = false)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-      ) {
+    Column(
+      modifier =
+        Modifier
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState())
+          .navigationBarsPadding()
+          .padding(horizontal = 20.dp)
+          .padding(bottom = 24.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -311,8 +308,6 @@ fun TvInputSourceSheet(
         Spacer(Modifier.size(8.dp))
         Text("Open TV Settings / Inputs", maxLines = 1, softWrap = false)
       }
-      }
-      AdMobAnchoredBanner(visible = showBannerAd)
     }
   }
 }

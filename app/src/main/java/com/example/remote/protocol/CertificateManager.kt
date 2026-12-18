@@ -46,9 +46,7 @@ class CertificateManager(
   val keystoreFile: File = sslCredentialsStore.dataStoreFile
 
   private val legacyKeystoreFile: File = File(context.filesDir, KEYSTORE_FILE_NAME)
-  private val bcProvider: BouncyCastleProvider by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-    BouncyCastleProvider()
-  }
+  private val bcProvider = BouncyCastleProvider()
   private var cachedKeyStore: KeyStore? = null
   private var cachedDeviceTag: String? = null
   private val cachedHostKeyStores = ConcurrentHashMap<String, KeyStore>()
@@ -163,17 +161,6 @@ class CertificateManager(
     return sslCredentialsStore.getPairedCredentialByHostBlocking(normalizedIp) != null
   }
 
-  suspend fun hasStoredCredentialForHostAsync(ipAddress: String): Boolean {
-    val normalizedIp = SslCredentialsDataStore.normalizeHost(ipAddress)
-    if (normalizedIp.isEmpty()) return false
-    val cachedHit =
-      synchronized(this) {
-        cachedHostKeyStores.containsKey(normalizedIp)
-      }
-    if (cachedHit) return true
-    return sslCredentialsStore.hasPairedCredential(normalizedIp)
-  }
-
   private fun resolveKeyStoreForHost(normalizedHost: String): KeyStore? {
     cachedHostKeyStores[normalizedHost]?.let { return it }
     val paired = sslCredentialsStore.getPairedCredentialByHostBlocking(normalizedHost) ?: return null
@@ -219,10 +206,8 @@ class CertificateManager(
             pkcs12Bytes = legacyBytes,
             createdAtMs = System.currentTimeMillis(),
           )
-        runCatching {
-          sslCredentialsStore.saveDeviceIdentityBlocking(migratedIdentity)
-          legacyKeystoreFile.delete()
-        }
+        sslCredentialsStore.saveDeviceIdentityBlocking(migratedIdentity)
+        runCatching { legacyKeystoreFile.delete() }
         cachedKeyStore = loadedLegacy
         cachedDeviceTag = tag
         return loadedLegacy
@@ -282,9 +267,7 @@ class CertificateManager(
         pkcs12Bytes = pkcs12Bytes,
         createdAtMs = now,
       )
-    runCatching {
-      sslCredentialsStore.saveDeviceIdentityBlocking(newIdentity)
-    }
+    sslCredentialsStore.saveDeviceIdentityBlocking(newIdentity)
     cachedKeyStore = keyStore
     cachedDeviceTag = deviceTag
     return keyStore

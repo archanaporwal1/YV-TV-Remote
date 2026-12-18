@@ -141,6 +141,9 @@ object AdMobController {
   private val _isSdkReady = MutableStateFlow(false)
   val isSdkReady: StateFlow<Boolean> = _isSdkReady.asStateFlow()
 
+  private val _isSdkInitialized = MutableStateFlow(false)
+  val isSdkInitialized: StateFlow<Boolean> = _isSdkInitialized.asStateFlow()
+
   private val _adsInitFailed = MutableStateFlow(false)
   val adsInitFailed: StateFlow<Boolean> = _adsInitFailed.asStateFlow()
 
@@ -158,6 +161,7 @@ object AdMobController {
   fun initialize(activity: Activity) {
     if (isTestHarness()) {
       _isSdkReady.value = true
+      _isSdkInitialized.value = true
       return
     }
     if (activity.isFinishing || activity.isDestroyed) {
@@ -171,6 +175,7 @@ object AdMobController {
       if (sdkInitialized.get()) {
         _adsInitFailed.value = false
         _isSdkReady.value = true
+        _isSdkInitialized.value = true
         preloadRewardedInterstitial(appContext)
         return
       }
@@ -283,6 +288,7 @@ object AdMobController {
             safetyJob.cancel()
             sdkInitialized.set(true)
             _adsInitFailed.value = false
+            _isSdkInitialized.value = true
             _isSdkReady.value = true
             mainScope.launch {
               preloadRewardedInterstitial(appContext)

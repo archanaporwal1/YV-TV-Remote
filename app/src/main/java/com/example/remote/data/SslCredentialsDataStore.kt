@@ -428,7 +428,24 @@ class SslCredentialsDataStore(context: Context) {
 
     @Synchronized
     fun encryptString(plaintext: String): String {
-      val (versionByte, key) = resolveMasterKey()
+      val plaintextBytes = plaintext.toByteArray(Charsets.UTF_8)
+      return encryptPayloadWithRecovery(
+        plaintextBytes = plaintextBytes,
+        encryptWithKeystore = { bytes ->
+          val key = getAndroidKeystoreKey(createIfMissing = true) ?: return@encryptPayloadWithRecovery null
+          encryptWithKey(VERSION_ANDROID_KEYSTORE, key, bytes)
+        },
+        resetKeystoreAlias = { deleteAndroidKeystoreKey() },
+        encryptWithFallback = { bytes ->
+          val fallbackKey =
+            getLocalFallbackKey(createIfMissing = true)
+              ?: throw IllegalStateException("Unable to initialize SSL credential encryption key.")
+          encryptWithKey(VERSION_LOCAL_FALLBACK_KEY, fallbackKey, bytes)
+        },
+      )
+    }
+
+    private fun encryptWithKey(versionByte: Byte, key: SecretKey, plaintextBytes: ByteArray): String {
       val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
       val iv: ByteArray
       if (versionByte == VERSION_ANDROID_KEYSTORE) {
@@ -438,7 +455,7 @@ class SslCredentialsDataStore(context: Context) {
         iv = ByteArray(GCM_IV_LENGTH_BYTES).also { secureRandom.nextBytes(it) }
         cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
       }
-      val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+      val ciphertext = cipher.doFinal(plaintextBytes)
 
       val combined = ByteArray(1 + iv.size + ciphertext.size)
       combined[0] = versionByte
@@ -467,15 +484,14 @@ class SslCredentialsDataStore(context: Context) {
         String(plaintextBytes, Charsets.UTF_8)
       }.getOrNull()
 
-    private fun resolveMasterKey(): Pair<Byte, SecretKey> {
-      val keystoreKey = getAndroidKeystoreKey(createIfMissing = true)
-      if (keystoreKey != null) {
-        return VERSION_ANDROID_KEYSTORE to keystoreKey
+    private fun deleteAndroidKeystoreKey() {
+      runCatching {
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE_PROVIDER)
+        ks.load(null)
+        if (ks.containsAlias(KEYSTORE_MASTER_ALIAS)) {
+          ks.deleteEntry(KEYSTORE_MASTER_ALIAS)
+        }
       }
-      val fallbackKey =
-        getLocalFallbackKey(createIfMissing = true)
-          ?: throw IllegalStateException("Unable to initialize SSL credential encryption key.")
-      return VERSION_LOCAL_FALLBACK_KEY to fallbackKey
     }
 
     private fun getAndroidKeystoreKey(createIfMissing: Boolean): SecretKey? =
@@ -556,5 +572,22 @@ class SslCredentialsDataStore(context: Context) {
 
     fun normalizeFingerprint(fingerprint: String): String =
       fingerprint.trim().replace(":", "").uppercase()
+
+    internal inline fun encryptPayloadWithRecovery(
+      plaintextBytes: ByteArray,
+      encryptWithKeystore: (ByteArray) -> String?,
+      resetKeystoreAlias: () -> Unit,
+      encryptWithFallback: (ByteArray) -> String,
+    ): String {
+      val primary = runCatching { encryptWithKeystore(plaintextBytes) }.getOrNull()
+      if (!primary.isNullOrEmpty()) return primary
+
+      runCatching { resetKeystoreAlias() }
+      val retry = runCatching { encryptWithKeystore(plaintextBytes) }.getOrNull()
+      if (!retry.isNullOrEmpty()) return retry
+
+      runCatching { resetKeystoreAlias() }
+      return encryptWithFallback(plaintextBytes)
+    }
   }
 }

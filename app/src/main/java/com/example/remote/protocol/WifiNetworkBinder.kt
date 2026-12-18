@@ -9,7 +9,9 @@ import android.net.NetworkRequest
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Socket
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -248,4 +250,38 @@ object WifiNetworkBinder {
     val hostAddr = v4.hostAddress ?: return false
     return isPrivateLanHost(hostAddr)
   }
+
+  fun findActiveWifiNetworkInterface(context: Context?): NetworkInterface? {
+    val wifiNet = findActiveWifiNetwork(context)
+    if (wifiNet != null && context != null) {
+      val cm =
+        runCatching {
+          (context.applicationContext ?: context)
+            .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        }.getOrNull()
+      val ifaceName =
+        runCatching { cm?.getLinkProperties(wifiNet)?.interfaceName }
+          .getOrNull()
+          ?.takeIf { it.isNotBlank() }
+      if (ifaceName != null) {
+        val iface = runCatching { NetworkInterface.getByName(ifaceName) }.getOrNull()
+        if (iface != null && runCatching { iface.isUp && iface.supportsMulticast() }.getOrDefault(false)) {
+          return iface
+        }
+      }
+    }
+    return findMulticastLanInterfaces().firstOrNull()
+  }
+
+  fun findMulticastLanInterfaces(): List<NetworkInterface> =
+    runCatching {
+      Collections.list(NetworkInterface.getNetworkInterfaces()).filter { iface ->
+        runCatching {
+          !iface.isLoopback &&
+            iface.isUp &&
+            iface.supportsMulticast() &&
+            Collections.list(iface.inetAddresses).any { isLanIpv4Address(it) }
+        }.getOrDefault(false)
+      }
+    }.getOrDefault(emptyList())
 }

@@ -219,8 +219,10 @@ class CertificateManager(
             pkcs12Bytes = legacyBytes,
             createdAtMs = System.currentTimeMillis(),
           )
-        sslCredentialsStore.saveDeviceIdentityBlocking(migratedIdentity)
-        runCatching { legacyKeystoreFile.delete() }
+        runCatching {
+          sslCredentialsStore.saveDeviceIdentityBlocking(migratedIdentity)
+          legacyKeystoreFile.delete()
+        }
         cachedKeyStore = loadedLegacy
         cachedDeviceTag = tag
         return loadedLegacy
@@ -280,7 +282,9 @@ class CertificateManager(
         pkcs12Bytes = pkcs12Bytes,
         createdAtMs = now,
       )
-    sslCredentialsStore.saveDeviceIdentityBlocking(newIdentity)
+    runCatching {
+      sslCredentialsStore.saveDeviceIdentityBlocking(newIdentity)
+    }
     cachedKeyStore = keyStore
     cachedDeviceTag = deviceTag
     return keyStore

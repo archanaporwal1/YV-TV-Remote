@@ -20,11 +20,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import com.example.remote.protocol.WifiNetworkBinder
 import java.io.ByteArrayOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.MulticastSocket
+import java.net.NetworkInterface
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -63,6 +66,9 @@ class TvDiscoveryManager(context: Context) {
   private var multicastLock: WifiManager.MulticastLock? = null
   private val activeInfoCallbacks =
     ConcurrentHashMap<String, NsdManager.ServiceInfoCallback>()
+  private val modernCallbackFallbackJobs = ConcurrentHashMap<String, Job>()
+  private val resolvedServicesInScan = ConcurrentHashMap.newKeySet<String>()
+  private val inFlightResolutions = ConcurrentHashMap.newKeySet<String>()
   private val pendingRemovalJobs = ConcurrentHashMap<String, Job>()
   private val callbackExecutor by lazy { java.util.concurrent.Executors.newSingleThreadExecutor() }
 
@@ -76,11 +82,13 @@ class TvDiscoveryManager(context: Context) {
     }
     _scanError.value = null
 
+    WifiNetworkBinder.ensureInitialized(appContext)
     acquireMulticastLock()
+    resolvedServicesInScan.clear()
+    inFlightResolutions.clear()
 
     val channel = Channel<NsdServiceInfo>(Channel.UNLIMITED)
     resolveQueueChannel = channel
-    val inFlightResolutions = ConcurrentHashMap.newKeySet<String>()
 
     resolveWorkerJob =
       scope.launch {
@@ -128,11 +136,8 @@ class TvDiscoveryManager(context: Context) {
                 if (!activeInfoCallbacks.containsKey(name)) {
                   registerModernServiceInfoCallback(manager, service, name)
                 }
-              } else if (inFlightResolutions.add(name)) {
-                val enqueued = resolveQueueChannel?.trySend(service)?.isSuccess == true
-                if (!enqueued) {
-                  inFlightResolutions.remove(name)
-                }
+              } else {
+                enqueueLegacyResolution(service, name)
               }
             }
           }
@@ -198,6 +203,10 @@ class TvDiscoveryManager(context: Context) {
         unregisterModernServiceInfoCallback(manager, key)
       }
     }
+    modernCallbackFallbackJobs.values.forEach { it.cancel() }
+    modernCallbackFallbackJobs.clear()
+    resolvedServicesInScan.clear()
+    inFlightResolutions.clear()
     pendingRemovalJobs.values.forEach { it.cancel() }
     pendingRemovalJobs.clear()
     runCatching { resolveQueueChannel?.close() }
@@ -238,14 +247,44 @@ class TvDiscoveryManager(context: Context) {
     }
   }
 
+  private fun enqueueLegacyResolution(service: NsdServiceInfo, serviceName: String) {
+    if (serviceName.isBlank()) return
+    if (inFlightResolutions.add(serviceName)) {
+      val enqueued = resolveQueueChannel?.trySend(service)?.isSuccess == true
+      if (!enqueued) {
+        inFlightResolutions.remove(serviceName)
+      }
+    }
+  }
+
+  private fun cancelModernFallbackJob(serviceName: String) {
+    modernCallbackFallbackJobs.remove(serviceName)?.cancel()
+  }
+
   private fun sendMdnsPtrProbe() {
     runCatching {
       val queryBytes = buildMdnsPtrQueryPacket(MDNS_SERVICE_QUERY_NAME)
       val multicastAddr = InetAddress.getByName(MDNS_MULTICAST_GROUP)
-      DatagramSocket().use { udpSocket ->
-        udpSocket.soTimeout = 500
-        val packet = DatagramPacket(queryBytes, queryBytes.size, multicastAddr, MDNS_PORT)
-        udpSocket.send(packet)
+      val packet = DatagramPacket(queryBytes, queryBytes.size, multicastAddr, MDNS_PORT)
+      val targetIfaces: List<NetworkInterface> =
+        WifiNetworkBinder.findActiveWifiNetworkInterface(appContext)?.let { listOf(it) }
+          ?: WifiNetworkBinder.findMulticastLanInterfaces()
+      if (targetIfaces.isNotEmpty()) {
+        targetIfaces.forEach { iface ->
+          runCatching {
+            MulticastSocket().use { socket ->
+              socket.timeToLive = 255
+              socket.soTimeout = 500
+              socket.networkInterface = iface
+              socket.send(packet)
+            }
+          }
+        }
+      } else {
+        DatagramSocket().use { udpSocket ->
+          udpSocket.soTimeout = 500
+          udpSocket.send(packet)
+        }
       }
     }
   }
@@ -259,14 +298,17 @@ class TvDiscoveryManager(context: Context) {
     val callback =
       object : NsdManager.ServiceInfoCallback {
         override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+          cancelModernFallbackJob(serviceName)
           activeInfoCallbacks.remove(serviceName)
-          resolveQueueChannel?.trySend(service)
+          enqueueLegacyResolution(service, serviceName)
         }
 
         override fun onServiceUpdated(serviceInfo: NsdServiceInfo) {
           runCatching {
             val tv = toDiscoveredTv(serviceInfo)
             if (tv != null) {
+              resolvedServicesInScan.add(serviceName)
+              cancelModernFallbackJob(serviceName)
               upsertDiscoveredTv(tv)
             }
           }
@@ -274,11 +316,14 @@ class TvDiscoveryManager(context: Context) {
 
         override fun onServiceLost() {
           runCatching {
+            cancelModernFallbackJob(serviceName)
+            resolvedServicesInScan.remove(serviceName)
             scheduleRemovalAfterGracePeriod(serviceName)
           }
         }
 
         override fun onServiceInfoCallbackUnregistered() {
+          cancelModernFallbackJob(serviceName)
           activeInfoCallbacks.remove(serviceName)
         }
       }
@@ -287,17 +332,27 @@ class TvDiscoveryManager(context: Context) {
     if (previous != null) {
       runCatching { manager.unregisterServiceInfoCallback(previous) }
     }
+    cancelModernFallbackJob(serviceName)
     val registered =
       runCatching {
         manager.registerServiceInfoCallback(service, callbackExecutor, callback)
       }
     if (registered.isFailure) {
       activeInfoCallbacks.remove(serviceName)
-      resolveQueueChannel?.trySend(service)
+      enqueueLegacyResolution(service, serviceName)
+    } else if (!resolvedServicesInScan.contains(serviceName)) {
+      modernCallbackFallbackJobs[serviceName] =
+        scope.launch {
+          delay(MODERN_CALLBACK_FALLBACK_DELAY_MS)
+          if (isActive && _isScanning.value && !resolvedServicesInScan.contains(serviceName)) {
+            enqueueLegacyResolution(service, serviceName)
+          }
+        }
     }
   }
 
   private fun unregisterModernServiceInfoCallback(manager: NsdManager?, serviceName: String) {
+    cancelModernFallbackJob(serviceName)
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
     val cb = activeInfoCallbacks.remove(serviceName) ?: return
     runCatching { manager?.unregisterServiceInfoCallback(cb) }
@@ -407,6 +462,7 @@ class TvDiscoveryManager(context: Context) {
     private const val MDNS_MULTICAST_GROUP = "224.0.0.251"
     private const val MDNS_PORT = 5353
     private const val MDNS_SECOND_PROBE_DELAY_MS = 220L
+    private const val MODERN_CALLBACK_FALLBACK_DELAY_MS = 1_500L
     private const val SERVICE_LOST_GRACE_MS = 2_500L
     private const val RESOLVE_TIMEOUT_MS = 3_500L
     private const val DEFAULT_REMOTE_PORT = 6466

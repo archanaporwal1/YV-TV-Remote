@@ -1,5 +1,5 @@
-# Preserve stack trace line numbers for Play Console R8 mapping symbolication
--keepattributes SourceFile,LineNumberTable
+# Preserve stack trace line numbers and generic/inner signatures for R8 release builds
+-keepattributes SourceFile,LineNumberTable,Signature,InnerClasses,EnclosingMethod,*Annotation*
 -renamesourcefileattribute SourceFile
 
 # Keep Protobuf JavaLite generated messages and enums
@@ -17,6 +17,9 @@
 -dontwarn javax.naming.**
 -dontwarn javax.xml.**
 
-# Keep Google Mobile Ads & UMP reflection callbacks in R8 release builds
+# Keep Google Mobile Ads, UMP, & WebView JavascriptInterface callbacks in R8 release builds
 -keep class com.google.android.gms.ads.** { *; }
 -keep class com.google.android.ump.** { *; }
+-keepclassmembers class * {
+  @android.webkit.JavascriptInterface <methods>;
+}

@@ -139,13 +139,7 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
     }
 
   var hasWifiPermission by remember {
-    mutableStateOf(
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        checkPermissionSafe(context, Manifest.permission.NEARBY_WIFI_DEVICES)
-      } else {
-        requiredPermissions.any { checkPermissionSafe(context, it) }
-      }
-    )
+    mutableStateOf(hasWifiScanPermission(context))
   }
 
   val permissionLauncher =
@@ -268,6 +262,7 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
       when (event) {
         Lifecycle.Event.ON_START -> {
           hasMicPermission = checkPermissionSafe(context, Manifest.permission.RECORD_AUDIO)
+          hasWifiPermission = hasWifiScanPermission(context)
           viewModel.onAppForegrounded()
         }
         Lifecycle.Event.ON_STOP -> {
@@ -433,8 +428,16 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
         }
       }
 
+      val hasModalBannerSheetOpen =
+        uiState.showSettingsSheet ||
+          uiState.showCustomizeUiSheet ||
+          uiState.showOttAppsSheet ||
+          uiState.showSearchSheet ||
+          uiState.voiceState.showVoiceSheet ||
+          uiState.showInputSourceSheet ||
+          activeLegalTopic != null
       AdMobAnchoredBanner(
-        visible = canShowAds,
+        visible = canShowAds && !hasModalBannerSheetOpen,
       )
     }
   }
@@ -730,6 +733,14 @@ fun YvTvRemoteApp(viewModel: RemoteViewModel) {
     )
   }
 }
+
+private fun hasWifiScanPermission(context: Context): Boolean =
+  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    checkPermissionSafe(context, Manifest.permission.NEARBY_WIFI_DEVICES)
+  } else {
+    checkPermissionSafe(context, Manifest.permission.ACCESS_FINE_LOCATION) ||
+      checkPermissionSafe(context, Manifest.permission.ACCESS_COARSE_LOCATION)
+  }
 
 private fun checkPermissionSafe(context: Context, permission: String): Boolean =
   runCatching {

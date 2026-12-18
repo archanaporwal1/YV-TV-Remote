@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.View
 import android.view.ViewGroup
 import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.animation.AnimatedVisibility
@@ -22,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -50,15 +52,18 @@ import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
 import com.google.android.gms.ads.LoadAdError
+import kotlinx.coroutines.delay
 
 val LocalAdMobTestPlaceholderHeight = compositionLocalOf { 0.dp }
-private const val BANNER_RETRY_COOLDOWN_MS = 30_000L
+private const val BANNER_RETRY_COOLDOWN_MS = 20_000L
+private const val MAX_FOREGROUND_BANNER_RETRIES = 4
 
 private val mainThreadHandler by lazy { Handler(Looper.getMainLooper()) }
 
 private class BannerSlotState(
   initialHasFailed: Boolean = false,
   initialFailedAtMs: Long = 0L,
+  val createdBeforeSdkInit: Boolean = false,
 ) {
   var isLoaded by mutableStateOf(false)
   var hasFailed by mutableStateOf(initialHasFailed)
@@ -66,6 +71,14 @@ private class BannerSlotState(
   @Volatile var disposed: Boolean = false
   val destroyed = AtomicBoolean(false)
 }
+
+internal fun resolveAnchoredBannerAdWidthDp(maxWidthDp: Dp): Int {
+  val raw = if (maxWidthDp.value.isFinite() && maxWidthDp.value >= 200f) maxWidthDp.value.toInt() else 320
+  return raw.coerceIn(200, 728)
+}
+
+internal fun resolveFallbackAnchoredBannerAdSize(adWidthDp: Int): AdSize =
+  if (adWidthDp < 320) AdSize(adWidthDp.coerceAtLeast(200), 50) else AdSize.BANNER
 
 private data class BannerAdHolder(
   val adView: AdView?,
@@ -175,7 +188,15 @@ internal fun createAnchoredBannerAdViewSafe(
       adListener =
         object : AdListener() {
           override fun onAdLoaded() {
-            runCatching { post { runCatching { requestLayout() } } }
+            runCatching {
+              post {
+                runCatching {
+                  resume()
+                  requestLayout()
+                  invalidate()
+                }
+              }
+            }
             onAdLoadedCallback()
           }
 
@@ -234,23 +255,24 @@ fun AdMobAnchoredBanner(
   val hostContext = hostActivity ?: context
   val lifecycleOwner = LocalLifecycleOwner.current
   val isSdkReady by AdMobController.isSdkReady.collectAsStateWithLifecycle()
+  val isSdkInitialized by AdMobController.isSdkInitialized.collectAsStateWithLifecycle()
   val adsInitFailed by AdMobController.adsInitFailed.collectAsStateWithLifecycle()
   val canShowAds by AdMobController.canShowAds.collectAsStateWithLifecycle()
   var retryGeneration by remember(adUnitId) { mutableIntStateOf(0) }
+  var autoRetryCount by remember(adUnitId) { mutableIntStateOf(0) }
 
   BoxWithConstraints(
     modifier = modifier.fillMaxWidth(),
     contentAlignment = Alignment.Center,
   ) {
     val hasMeasurableWidth = !maxWidth.value.isFinite() || maxWidth.value >= 200f
-    val finiteMaxWidthDp =
-      if (maxWidth.value.isFinite() && maxWidth.value >= 200f) maxWidth.value.toInt() else 320
-    val adWidthDp = finiteMaxWidthDp.coerceIn(320, 728)
+    val adWidthDp = resolveAnchoredBannerAdWidthDp(maxWidth)
     val adSize =
       remember(hostContext, adWidthDp) {
         runCatching {
           AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(hostContext, adWidthDp)
-        }.getOrNull()?.takeIf { it.width > 0 && it.height > 0 } ?: AdSize.BANNER
+        }.getOrNull()?.takeIf { it.width > 0 && it.height > 0 }
+          ?: resolveFallbackAnchoredBannerAdSize(adWidthDp)
       }
     val adHeightDp = adSize.height.coerceAtLeast(50).dp
 
@@ -269,7 +291,7 @@ fun AdMobAnchoredBanner(
         if (!hasMeasurableWidth || !isSdkReady || adsInitFailed || !canShowAds || hostDestroyed) {
           BannerAdHolder(adView = null, state = BannerSlotState())
         } else {
-          val slotState = BannerSlotState()
+          val slotState = BannerSlotState(createdBeforeSdkInit = !isSdkInitialized)
           var createdView: AdView? = null
           var failedDuringCreate = false
           createdView =
@@ -283,6 +305,7 @@ fun AdMobAnchoredBanner(
                   if (!slotState.disposed) {
                     slotState.isLoaded = true
                     slotState.hasFailed = false
+                    autoRetryCount = 0
                   }
                 }
               },
@@ -307,6 +330,7 @@ fun AdMobAnchoredBanner(
                 BannerSlotState(
                   initialHasFailed = true,
                   initialFailedAtMs = System.currentTimeMillis(),
+                  createdBeforeSdkInit = !isSdkInitialized,
                 ),
             )
           } else {
@@ -320,25 +344,86 @@ fun AdMobAnchoredBanner(
     val shouldCollapse = slotState.hasFailed || adsInitFailed || !canShowAds
     val showExpandedBanner = slotState.isLoaded && !shouldCollapse
 
+    LaunchedEffect(adUnitId, isSdkInitialized, slotState.hasFailed, adsInitFailed, canShowAds, autoRetryCount) {
+      if (!slotState.hasFailed || adsInitFailed || !canShowAds) return@LaunchedEffect
+      if (slotState.createdBeforeSdkInit && isSdkInitialized && autoRetryCount < MAX_FOREGROUND_BANNER_RETRIES) {
+        autoRetryCount += 1
+        retryGeneration += 1
+        return@LaunchedEffect
+      }
+      if (autoRetryCount < MAX_FOREGROUND_BANNER_RETRIES) {
+        val elapsedMs = (System.currentTimeMillis() - slotState.failedAtMs).coerceAtLeast(0L)
+        val remainingMs = (BANNER_RETRY_COOLDOWN_MS - elapsedMs).coerceAtLeast(1_500L)
+        delay(remainingMs)
+        if (!slotState.disposed && slotState.hasFailed && !adsInitFailed && canShowAds) {
+          autoRetryCount += 1
+          retryGeneration += 1
+        }
+      }
+    }
+
+    LaunchedEffect(showExpandedBanner, adView) {
+      if (showExpandedBanner && adView != null) {
+        adView.post {
+          if (!slotState.disposed) {
+            runCatching {
+              if (adView.visibility != View.VISIBLE) {
+                adView.visibility = View.VISIBLE
+              }
+              adView.resume()
+              adView.requestLayout()
+              adView.invalidate()
+            }
+          }
+        }
+      }
+    }
+
     DisposableEffect(lifecycleOwner, holder) {
       if (adView == null) {
         onDispose { slotState.disposed = true }
       } else {
         var loadTriggered = false
-        adView.post {
+        var attachListener: View.OnAttachStateChangeListener? = null
+        val triggerLoad = {
           val hostDestroyed = hostActivity?.let { it.isFinishing || it.isDestroyed } == true
           if (!slotState.disposed && !loadTriggered && !hostDestroyed) {
             loadTriggered = true
-            runCatching { adView.loadAd(AdRequest.Builder().build()) }
-              .onFailure {
-                if (!slotState.disposed) {
-                  slotState.isLoaded = false
-                  slotState.hasFailed = true
-                  slotState.failedAtMs = System.currentTimeMillis()
-                }
+            runCatching {
+              adView.resume()
+              adView.loadAd(AdRequest.Builder().build())
+            }.onFailure {
+              if (!slotState.disposed) {
+                slotState.isLoaded = false
+                slotState.hasFailed = true
+                slotState.failedAtMs = System.currentTimeMillis()
               }
+            }
           }
         }
+
+        if (adView.isAttachedToWindow) {
+          adView.post { triggerLoad() }
+        } else {
+          val listener =
+            object : View.OnAttachStateChangeListener {
+              override fun onViewAttachedToWindow(v: View) {
+                v.removeOnAttachStateChangeListener(this)
+                attachListener = null
+                v.post { triggerLoad() }
+              }
+
+              override fun onViewDetachedFromWindow(v: View) = Unit
+            }
+          attachListener = listener
+          adView.addOnAttachStateChangeListener(listener)
+          adView.post {
+            if (adView.isAttachedToWindow) {
+              triggerLoad()
+            }
+          }
+        }
+
         val observer = LifecycleEventObserver { _, event ->
           if (slotState.disposed) return@LifecycleEventObserver
           when (event) {
@@ -349,6 +434,7 @@ fun AdMobAnchoredBanner(
                 canShowAds &&
                 (System.currentTimeMillis() - slotState.failedAtMs) >= BANNER_RETRY_COOLDOWN_MS
               ) {
+                autoRetryCount = 0
                 retryGeneration += 1
               }
             }
@@ -359,6 +445,10 @@ fun AdMobAnchoredBanner(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
           slotState.disposed = true
+          attachListener?.let { listener ->
+            runCatching { adView.removeOnAttachStateChangeListener(listener) }
+          }
+          attachListener = null
           lifecycleOwner.lifecycle.removeObserver(observer)
           destroyBannerAdViewSafely(adView = adView, destroyedFlag = slotState.destroyed)
         }
@@ -417,6 +507,16 @@ fun AdMobAnchoredBanner(
                 factory = {
                   runCatching { (adView.parent as? ViewGroup)?.removeView(adView) }
                   adView
+                },
+                update = { view ->
+                  if (showExpandedBanner) {
+                    if (view.visibility != View.VISIBLE) {
+                      view.visibility = View.VISIBLE
+                    }
+                    runCatching { view.resume() }
+                    view.requestLayout()
+                    view.invalidate()
+                  }
                 },
                 onRelease = { view ->
                   runCatching { (view.parent as? ViewGroup)?.removeView(view) }

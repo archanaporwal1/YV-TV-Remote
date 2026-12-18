@@ -384,4 +384,76 @@ class CrashResilienceTest {
     assertEquals(loaded, store.getAllPairedCredentials())
     store.clearAll()
   }
+
+  @Test
+  fun sslCredentialRecoveryRegeneratesBrokenKeystoreOnceBeforeLocalFallback() {
+    val payload = "sensitive-pairing-secret".toByteArray(Charsets.UTF_8)
+
+    // 1) Healthy keystore succeeds on primary attempt without alias reset
+    var resets1 = 0
+    val okPrimary =
+      SslCredentialsDataStore.encryptPayloadWithRecovery(
+        plaintextBytes = payload,
+        encryptWithKeystore = { "ks-ok" },
+        resetKeystoreAlias = { resets1 += 1 },
+        encryptWithFallback = { "fallback-unused" },
+      )
+    assertEquals("ks-ok", okPrimary)
+    assertEquals(0, resets1)
+
+    // 2) Invalidated keystore throws on first attempt, recovers after alias reset
+    var attempts2 = 0
+    var resets2 = 0
+    val recoveredAfterReset =
+      SslCredentialsDataStore.encryptPayloadWithRecovery(
+        plaintextBytes = payload,
+        encryptWithKeystore = {
+          attempts2 += 1
+          if (attempts2 == 1) throw RuntimeException("KeyPermanentlyInvalidatedException")
+          "ks-regenerated"
+        },
+        resetKeystoreAlias = { resets2 += 1 },
+        encryptWithFallback = { "fallback-unused" },
+      )
+    assertEquals("ks-regenerated", recoveredAfterReset)
+    assertEquals(2, attempts2)
+    assertEquals(1, resets2)
+
+    // 3) Permanently broken hardware TEE falls back to local key without crashing
+    var resets3 = 0
+    val fallbackResult =
+      SslCredentialsDataStore.encryptPayloadWithRecovery(
+        plaintextBytes = payload,
+        encryptWithKeystore = { throw SecurityException("Broken OEM Keystore TEE") },
+        resetKeystoreAlias = { resets3 += 1 },
+        encryptWithFallback = { "fallback-ok" },
+      )
+    assertEquals("fallback-ok", fallbackResult)
+    assertEquals(2, resets3)
+  }
+
+  @Test
+  fun adMobAnchoredBannerAdaptsNarrowWidthsBelow320dpWithoutOverflow() {
+    assertEquals(240, com.example.remote.ads.resolveAnchoredBannerAdWidthDp(240.dp))
+    assertEquals(320, com.example.remote.ads.resolveAnchoredBannerAdWidthDp(320.dp))
+    assertEquals(412, com.example.remote.ads.resolveAnchoredBannerAdWidthDp(412.dp))
+    assertEquals(728, com.example.remote.ads.resolveAnchoredBannerAdWidthDp(960.dp))
+    assertEquals(320, com.example.remote.ads.resolveAnchoredBannerAdWidthDp(120.dp))
+
+    val narrowSize = com.example.remote.ads.resolveFallbackAnchoredBannerAdSize(240)
+    assertEquals(240, narrowSize.width)
+    assertEquals(50, narrowSize.height)
+
+    val standardSize = com.example.remote.ads.resolveFallbackAnchoredBannerAdSize(360)
+    assertEquals(AdSize.BANNER, standardSize)
+  }
+
+  @Test
+  fun wifiNetworkBinderFindsLanMulticastInterfacesSafely() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    // Must never throw on dual-interface, VPN, or offline devices
+    com.example.remote.protocol.WifiNetworkBinder.findActiveWifiNetworkInterface(app)
+    val interfaces = com.example.remote.protocol.WifiNetworkBinder.findMulticastLanInterfaces()
+    assertTrue(interfaces.all { !it.isLoopback })
+  }
 }
